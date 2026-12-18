@@ -59,7 +59,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
-    companion object { private const val TAG = "BiharGeoCam" }
+    companion object { private const val TAG = "GeoCam" }
 
     private lateinit var viewFinder: PreviewView
     private lateinit var tvGpsStatus: TextView
@@ -107,7 +107,8 @@ class MainActivity : AppCompatActivity() {
         if (perms[Manifest.permission.CAMERA] == true && perms[Manifest.permission.ACCESS_FINE_LOCATION] == true) verifyGpsAndStart()
         else Toast.makeText(this, "Camera & Location permissions required.", Toast.LENGTH_LONG).show()
     }
-
+    private val btnFlashToggle by lazy { findViewById<Button>(R.id.btnFlashToggle) }
+    private var isTorchOn = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val osmConf = Configuration.getInstance()
@@ -143,7 +144,7 @@ class MainActivity : AppCompatActivity() {
         btnMoreMenu.setOnClickListener { showThreeDotsMenu(it) }
         setupSatelliteMap()
         setupCameraGestures()
-
+        initFlashButton()
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         btnCapture.isEnabled = false
         checkPermissions()
@@ -153,9 +154,39 @@ class MainActivity : AppCompatActivity() {
         btnCapture.setOnClickListener { captureInstantPhoto() }
     }
 
+    private fun initFlashButton() {
+        btnFlashToggle.setOnClickListener {
+        val cam = camera
+        if (cam == null) {
+            android.util.Log.w("FlashToggle", "Camera is null; cannot toggle torch")
+            return@setOnClickListener
+        }
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            btnFlashToggle.visibility = View.GONE
+            return@setOnClickListener
+        }
+        val targetState = !isTorchOn
+        cam.cameraControl.enableTorch(targetState).addListener(
+            {
+                try {
+                    // Confirm future completed without exception
+                    cam.cameraControl.enableTorch(targetState).get()
+                    isTorchOn = targetState
+                    btnFlashToggle.text = "⚡"
+                    btnFlashToggle.setTextColor(
+                        if (isTorchOn) 0xFFFFD600.toInt() else 0xFFFFFFFF.toInt()
+                    )
+                } catch (e: Exception) {
+                    android.util.Log.e("FlashToggle", "Failed to toggle torch", e)
+                }
+            },
+            androidx.core.content.ContextCompat.getMainExecutor(this)
+            )
+        }
+    }
     private fun showThreeDotsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "+ Plot / Land Details")
+        popup.menu.add(0, 1, 0, "+ Add Details")
         popup.menu.add(0, 2, 1, "GPS Accuracy Limit (${maxAllowedAccuracyMeters.toInt()}m)")
         popup.menu.add(0, 3, 2, "Image Size / Quality (${selectedSizeMode.name})")
         popup.menu.add(0, 4, 3, if (tvMapDebug.visibility == View.VISIBLE) "Hide Debug Logs" else "Show Debug Logs")
@@ -278,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         }
         osmMapView.tileProvider = MapTileProviderArray(tileSource, SimpleRegisterReceiver(this), arrayOf(downloader))
         osmMapView.setMultiTouchControls(false); osmMapView.setBuiltInZoomControls(false)
-        osmMapView.controller.setZoom(16.0); osmMapView.controller.setCenter(GeoPoint(25.5941, 85.1376))
+        osmMapView.controller.setZoom(18.0); osmMapView.controller.setCenter(GeoPoint(25.5941, 85.1376))
         locationMarker = Marker(osmMapView).apply { setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM); icon = createRedPinDrawable(); setOnMarkerClickListener { _, _ -> true } }
         osmMapView.overlays.add(locationMarker)
     }
@@ -291,7 +322,7 @@ class MainActivity : AppCompatActivity() {
     private fun verifyGpsAndStart() {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            AlertDialog.Builder(this).setTitle("Enable GPS").setMessage("GPS is required for Bihar property coordinates.")
+            AlertDialog.Builder(this).setTitle("Enable GPS").setMessage("GPS is required for coordinates.")
                 .setPositiveButton("Settings") { _, _ -> startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }.show()
         }
         startCamera(); startLiveLocationUpdates()
@@ -337,10 +368,10 @@ class MainActivity : AppCompatActivity() {
     } catch (e: Exception) { null }
 
     private fun showLandDetailsDialog() {
-        val input = EditText(this).apply { hint = "Mauza, Thana No, Khata, Khesra"; setText(currentLandNote) }
-        AlertDialog.Builder(this).setTitle("Bihar Registry Land Details").setView(input).setPositiveButton("Update") { _, _ ->
+        val input = EditText(this).apply { hint = "add any details to show on image"; setText(currentLandNote) }
+        AlertDialog.Builder(this).setTitle("Add Note").setView(input).setPositiveButton("Update") { _, _ ->
             currentLandNote = input.text.toString().trim()
-            tvLiveNote.text = if (currentLandNote.isBlank()) "Note : Geo-Tagged Property Photo" else "Note : $currentLandNote"
+            tvLiveNote.text = if (currentLandNote.isBlank()) "Note : Geo-Tagged Photo" else "Note : $currentLandNote"
             latestLocation?.let { updateLiveOverlayPreview(it) }
         }.setNegativeButton("Cancel", null).show()
     }
@@ -355,11 +386,11 @@ class MainActivity : AppCompatActivity() {
         return bmp
     }
 
-    private suspend fun fetchRegistryPhotos() = withContext(Dispatchers.IO) {
+    private suspend fun fetchSavedPhotos() = withContext(Dispatchers.IO) {
         val uris = mutableListOf(Uri.EMPTY).apply { clear() }
         try {
             contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID),
-                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("%BiharRegistryCamera%"), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("%GeoCam%"), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 while (cursor.moveToNext()) uris.add(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idCol)))
             }
@@ -370,7 +401,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshBottomLeftThumbnail() {
         ivLastCapturedThumb.setImageBitmap(createDummyThumbnailBitmap())
         lifecycleScope.launch {
-            val uris = fetchRegistryPhotos()
+            val uris = fetchSavedPhotos()
             if (uris.isNotEmpty()) { ivLastCapturedThumb.setImageURI(null); ivLastCapturedThumb.setImageURI(uris.first()) }
         }
     }
@@ -383,10 +414,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSwipeableRegistryGallery() {
         lifecycleScope.launch {
-            val uris = fetchRegistryPhotos()
+            val uris = fetchSavedPhotos()
             if (uris.isEmpty()) {
                 AlertDialog.Builder(this@MainActivity).setTitle("No Captured Photos Yet")
-                    .setMessage("Your BiharRegistryCamera folder is empty. Tap the shutter button when GPS is READY to capture your first photo.")
+                    .setMessage("Your GeoCamera folder is empty. Tap the shutter button when GPS is READY to capture your first photo.")
                     .setPositiveButton("OK", null).show(); return@launch
             }
             var currentIndex = 0
@@ -487,7 +518,7 @@ class MainActivity : AppCompatActivity() {
                             1 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                 type = "image/jpeg"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }, "Share Property Photo"))
-                            2 -> AlertDialog.Builder(this@MainActivity).setTitle("Delete Photo?").setMessage("Remove this photo from BiharRegistryCamera?")
+                            2 -> AlertDialog.Builder(this@MainActivity).setTitle("Delete Photo?").setMessage("Remove this photo from GeoCam?")
                                 .setPositiveButton("Delete") { _, _ ->
                                     try {
                                         contentResolver.delete(uri, null, null); uris.removeAt(currentIndex); refreshBottomLeftThumbnail()
@@ -514,7 +545,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPhotoPropertiesDialog(uri: Uri) {
-        var displayName = "Unknown.jpg"; var sizeKb = 0L; var relPath = "Pictures/BiharRegistryCamera/"
+        var displayName = "Unknown.jpg"; var sizeKb = 0L; var relPath = "Pictures/GeoCam/"
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, MediaStore.Images.Media.RELATIVE_PATH), null, null, null)?.use { c ->
             if (c.moveToFirst()) { displayName = c.getString(0) ?: displayName; sizeKb = c.getLong(1) / 1024L; relPath = c.getString(2) ?: relPath }
         }
@@ -559,7 +590,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun printPhoto(uri: Uri) {
-        try { PrintHelper(this).apply { scaleMode = PrintHelper.SCALE_MODE_FIT; printBitmap("Bihar_Property_Photo", uri) } }
+        try { PrintHelper(this).apply { scaleMode = PrintHelper.SCALE_MODE_FIT; printBitmap("Geo_Cam_Photo", uri) } }
         catch (e: Exception) { Toast.makeText(this, "Print unavailable", Toast.LENGTH_SHORT).show() }
     }
 
@@ -595,6 +626,13 @@ class MainActivity : AppCompatActivity() {
                 imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
+                runOnUiThread {
+                    btnFlashToggle.visibility = if (hasFlash) View.VISIBLE else View.GONE
+                    isTorchOn = false
+                    btnFlashToggle.text = "⚡"
+                    btnFlashToggle.setTextColor(0xFFFFFFFF.toInt())
+                }
             } catch (e: Exception) {}
         }, ContextCompat.getMainExecutor(this))
     }
@@ -602,7 +640,8 @@ class MainActivity : AppCompatActivity() {
     private fun captureInstantPhoto() {
         val loc = latestLocation ?: return; val capture = imageCapture ?: return
         btnCapture.isEnabled = false; val mapSnapshot = captureMapViewBitmap()
-        capture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
+        capture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() 
+        {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val raw = image.toBitmap()
                 val matrix = Matrix().apply { postRotate(image.imageInfo.rotationDegrees.toFloat()) }

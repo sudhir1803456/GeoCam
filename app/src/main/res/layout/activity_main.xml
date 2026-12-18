@@ -1,31 +1,251 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
-    <androidx.camera.view.PreviewView android:id="@+id/viewFinder" android:layout_width="match_parent" android:layout_height="match_parent" app:scaleType="fillCenter" />
-    <LinearLayout android:id="@+id/topBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="12dp" app:layout_constraintTop_toTopOf="parent">
-        <TextView android:id="@+id/tvGpsStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/bg_rounded_dark" android:paddingHorizontal="12dp" android:paddingVertical="7dp" android:text="Searching GPS..." android:textColor="#FFEB3B" android:textSize="13sp" android:textStyle="bold" />
-        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-        <Button android:id="@+id/btnMoreMenu" android:layout_width="42dp" android:layout_height="40dp" android:backgroundTint="#37474F" android:padding="0dp" android:text="⋮" android:textColor="#FFFFFF" android:textSize="18sp" android:textStyle="bold" />
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <androidx.camera.view.PreviewView
+        android:id="@+id/viewFinder"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:scaleType="fillCenter" />
+
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <TextView
+            android:id="@+id/tvGpsStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_rounded_dark"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="7dp"
+            android:text="Searching GPS..."
+            android:textColor="#FFEB3B"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <Button
+            android:id="@+id/btnFlashToggle"
+            android:layout_width="42dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:backgroundTint="#37474F"
+            android:contentDescription="Toggle Flash"
+            android:padding="0dp"
+            android:text="⚡"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/btnMoreMenu"
+            android:layout_width="42dp"
+            android:layout_height="40dp"
+            android:backgroundTint="#37474F"
+            android:padding="0dp"
+            android:text="⋮"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:textStyle="bold" />
     </LinearLayout>
-    <TextView android:id="@+id/tvMapDebug" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="10dp" android:layout_marginTop="6dp" android:background="#CC000000" android:padding="6dp" android:text="Map Debug: Ready" android:textColor="#00E5FF" android:textSize="10sp" android:typeface="monospace" android:visibility="gone" app:layout_constraintTop_toBottomOf="@id/topBar" />
-    <TextView android:id="@+id/tvGestureHud" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/bg_rounded_dark" android:paddingHorizontal="14dp" android:paddingVertical="8dp" android:text="Brightness: 0" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" android:visibility="gone" app:layout_constraintBottom_toTopOf="@id/liveOverlayContainer" app:layout_constraintEnd_toEndOf="parent" app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toBottomOf="@id/topBar" />
-    <LinearLayout android:id="@+id/liveOverlayContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="10dp" android:layout_marginBottom="12dp" android:orientation="vertical" app:layout_constraintBottom_toTopOf="@id/bottomBar">
-        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end" android:layout_marginBottom="3dp" android:background="@drawable/bg_rounded_dark" android:paddingHorizontal="8dp" android:paddingVertical="2dp" android:text="Bihar GeoCam" android:textColor="#FFFFFF" android:textSize="11sp" android:textStyle="bold" />
-        <LinearLayout android:layout_width="match_parent" android:layout_height="96dp" android:orientation="horizontal">
-            <FrameLayout android:layout_width="96dp" android:layout_height="96dp" android:background="#1E293B">
-                <org.osmdroid.views.MapView android:id="@+id/osmMapView" android:layout_width="match_parent" android:layout_height="match_parent" />
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|start" android:background="#80000000" android:paddingHorizontal="4dp" android:paddingVertical="1dp" android:text="Satellite" android:textColor="#FFFFFF" android:textSize="9sp" android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvMapDebug"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginTop="6dp"
+        android:background="#CC000000"
+        android:padding="6dp"
+        android:text="Map Debug: Ready"
+        android:textColor="#00E5FF"
+        android:textSize="10sp"
+        android:typeface="monospace"
+        android:visibility="gone"
+        app:layout_constraintTop_toBottomOf="@id/topBar" />
+
+    <TextView
+        android:id="@+id/tvGestureHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_rounded_dark"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="8dp"
+        android:text="Brightness: 0"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/liveOverlayContainer"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topBar" />
+
+    <LinearLayout
+        android:id="@+id/liveOverlayContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginBottom="12dp"
+        android:orientation="vertical"
+        app:layout_constraintBottom_toTopOf="@id/bottomBar">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginBottom="3dp"
+            android:background="@drawable/bg_rounded_dark"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="2dp"
+            android:text="GeoCam"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="96dp"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:background="#1E293B">
+
+                <org.osmdroid.views.MapView
+                    android:id="@+id/osmMapView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|start"
+                    android:background="#80000000"
+                    android:paddingHorizontal="4dp"
+                    android:paddingVertical="1dp"
+                    android:text="Satellite"
+                    android:textColor="#FFFFFF"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
             </FrameLayout>
-            <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/bg_rounded_dark" android:gravity="center_vertical" android:orientation="vertical" android:paddingHorizontal="8dp" android:paddingVertical="3dp">
-                <TextView android:id="@+id/tvLiveCityTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="Locating, Bihar, India" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
-                <TextView android:id="@+id/tvLiveFullAddress" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:lineSpacingMultiplier="0.92" android:maxLines="1" android:text="Fetching Plus Code..." android:textColor="#FFFFFF" android:textSize="11.5sp" />
-                <TextView android:id="@+id/tvLiveCoordinates" android:layout_width="match_parent" android:layout_height="wrap_content" android:lineSpacingMultiplier="0.92" android:maxLines="1" android:text="Lat --.------ Long --.------" android:textColor="#FFFFFF" android:textSize="11.5sp" />
-                <TextView android:id="@+id/tvLiveTimestamp" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:lineSpacingMultiplier="0.92" android:maxLines="1" android:text="--/--/---- --:-- GMT +05:30" android:textColor="#FFFFFF" android:textSize="11.5sp" />
-                <TextView android:id="@+id/tvLiveNote" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:lineSpacingMultiplier="0.92" android:maxLines="1" android:text="Note : Geo-Tagged Property Photo" android:textColor="#A5D6A7" android:textSize="11.5sp" android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_rounded_dark"
+                android:gravity="center_vertical"
+                android:orientation="vertical"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp">
+
+                <TextView
+                    android:id="@+id/tvLiveCityTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Locating, Bihar, India"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvLiveFullAddress"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:lineSpacingMultiplier="0.92"
+                    android:maxLines="1"
+                    android:text="Fetching Plus Code..."
+                    android:textColor="#FFFFFF"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/tvLiveCoordinates"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingMultiplier="0.92"
+                    android:maxLines="1"
+                    android:text="Lat --.------ Long --.------"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/tvLiveTimestamp"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:lineSpacingMultiplier="0.92"
+                    android:maxLines="1"
+                    android:text="--/--/---- --:-- GMT +05:30"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/tvLiveNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:lineSpacingMultiplier="0.92"
+                    android:maxLines="1"
+                    android:text="Note : Geo-Tagged Property Photo"
+                    android:textColor="#A5D6A7"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
-    <androidx.constraintlayout.widget.ConstraintLayout android:id="@+id/bottomBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="20dp" app:layout_constraintBottom_toBottomOf="parent">
-        <ImageView android:id="@+id/ivLastCapturedThumb" android:layout_width="56dp" android:layout_height="56dp" android:layout_marginEnd="36dp" android:background="@drawable/bg_shutter_circle" android:padding="2dp" android:scaleType="centerCrop" android:src="@android:drawable/ic_menu_gallery" app:layout_constraintBottom_toBottomOf="@id/btnCapture" app:layout_constraintEnd_toStartOf="@id/btnCapture" app:layout_constraintTop_toTopOf="@id/btnCapture" />
-        <ImageButton android:id="@+id/btnCapture" android:layout_width="72dp" android:layout_height="72dp" android:background="@drawable/bg_shutter_circle" android:contentDescription="Capture Photo" android:scaleType="centerInside" android:src="@android:drawable/ic_menu_camera" android:tint="#000000" app:layout_constraintBottom_toBottomOf="parent" app:layout_constraintEnd_toEndOf="parent" app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/bottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="20dp"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <ImageView
+            android:id="@+id/ivLastCapturedThumb"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginEnd="36dp"
+            android:background="@drawable/bg_shutter_circle"
+            android:padding="2dp"
+            android:scaleType="centerCrop"
+            android:src="@android:drawable/ic_menu_gallery"
+            app:layout_constraintBottom_toBottomOf="@id/btnCapture"
+            app:layout_constraintEnd_toStartOf="@id/btnCapture"
+            app:layout_constraintTop_toTopOf="@id/btnCapture" />
+
+        <ImageButton
+            android:id="@+id/btnCapture"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:background="@drawable/bg_shutter_circle"
+            android:contentDescription="Capture Photo"
+            android:scaleType="centerInside"
+            android:src="@android:drawable/ic_menu_camera"
+            android:tint="#000000"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
     </androidx.constraintlayout.widget.ConstraintLayout>
+
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -59,7 +59,7 @@ object GeoLocationHelper {
             "$plusCode, ${address.locality ?: ""}, ${address.adminArea ?: "Bihar"} ${address.postalCode ?: ""}, ${address.countryName ?: "India"}".replace(Regex("\\s+"), " ")
         } else "$plusCode, Bihar, India"
 
-        val finalNote = if (landNote.isBlank()) "Note : Geo-Tagged Property Photo" else "Note : $landNote"
+        val finalNote = if (landNote.isBlank()) "Note : Geo-Tagged Photo" else "Note : $landNote"
         return GeoStampData(cityTitle, fullAddress, coordsText, sdf.format(Date()), finalNote)
     }
 
