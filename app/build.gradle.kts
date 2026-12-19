@@ -2,7 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
-
+base {
+    archivesName.set("GeoCam")
+}
 android {
     packaging { jniLibs { useLegacyPackaging = true } }
     namespace = "com.example.gpsmapcamera"
@@ -15,10 +17,19 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
-
+    signingConfigs {
+        create("release") {
+            storeFile = file("my-release-key.jks")
+            storePassword = "Sudhir6397@"
+            keyAlias = "my-key-alias"
+            keyPassword = "Sudhir6397@"
+        }
+    }
     buildTypes {
-        release {
-            isMinifyEnabled = false
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true // Enables R8 code optimization for speed
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
