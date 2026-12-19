@@ -1,1 +1,67 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval"><solid android:color="#FFFFFF"/><stroke android:width="4dp" android:color="#CCCCCC"/></shape>
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#40FFD600">
+
+    <!-- Circular mask that clips the ripple to the exact button size -->
+    <item android:id="@android:id/mask">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+
+    <!-- Button states -->
+    <item>
+        <selector>
+            <!-- Disabled / capture-in-flight state -->
+            <item android:state_enabled="false">
+                <layer-list>
+                    <item>
+                        <shape android:shape="oval">
+                            <solid android:color="#40FFFFFF" />
+                            <stroke android:width="3dp" android:color="#80FFFFFF" />
+                        </shape>
+                    </item>
+                    <item android:bottom="7dp" android:left="7dp" android:right="7dp" android:top="7dp">
+                        <shape android:shape="oval">
+                            <solid android:color="#99FFFFFF" />
+                        </shape>
+                    </item>
+                </layer-list>
+            </item>
+
+            <!-- Pressed state -->
+            <item android:state_pressed="true">
+                <layer-list>
+                    <item>
+                        <shape android:shape="oval">
+                            <solid android:color="#55FFFFFF" />
+                            <stroke android:width="3dp" android:color="#FFD600" />
+                        </shape>
+                    </item>
+                    <item android:bottom="10dp" android:left="10dp" android:right="10dp" android:top="10dp">
+                        <shape android:shape="oval">
+                            <solid android:color="#FFD600" />
+                        </shape>
+                    </item>
+                </layer-list>
+            </item>
+
+            <!-- Default idle state -->
+            <item>
+                <layer-list>
+                    <item>
+                        <shape android:shape="oval">
+                            <solid android:color="#33000000" />
+                            <stroke android:width="3dp" android:color="#FFFFFF" />
+                        </shape>
+                    </item>
+                    <item android:bottom="6dp" android:left="6dp" android:right="6dp" android:top="6dp">
+                        <shape android:shape="oval">
+                            <solid android:color="#F8FAFC" />
+                        </shape>
+                    </item>
+                </layer-list>
+            </item>
+        </selector>
+    </item>
+</ripple>

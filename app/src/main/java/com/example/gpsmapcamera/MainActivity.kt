@@ -57,7 +57,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
-
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.util.concurrent.Executors
+import kotlinx.coroutines.isActive
 class MainActivity : AppCompatActivity() {
     companion object { private const val TAG = "GeoCam" }
 
@@ -86,7 +89,7 @@ class MainActivity : AppCompatActivity() {
     private var isLeftEdgeDrag = false
     private var touchStartY = 0f
     private var startExposureIndex = 0
-
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var selectedSizeMode = ImageSizeMode.ORIGINAL
     private var maxAllowedAccuracyMeters: Float = 10f
 
@@ -150,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         checkPermissions()
         refreshBottomLeftThumbnail()
 
-        ivLastCapturedThumb.setOnClickListener { openSwipeableRegistryGallery() }
+        ivLastCapturedThumb.setOnClickListener { openSwipeableGallery() }
         btnCapture.setOnClickListener { captureInstantPhoto() }
     }
 
@@ -186,7 +189,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun showThreeDotsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "+ Add Details")
+        popup.menu.add(0, 1, 0, "Add Details")
         popup.menu.add(0, 2, 1, "GPS Accuracy Limit (${maxAllowedAccuracyMeters.toInt()}m)")
         popup.menu.add(0, 3, 2, "Image Size / Quality (${selectedSizeMode.name})")
         popup.menu.add(0, 4, 3, if (tvMapDebug.visibility == View.VISIBLE) "Hide Debug Logs" else "Show Debug Logs")
@@ -386,15 +389,36 @@ class MainActivity : AppCompatActivity() {
         return bmp
     }
 
-    private suspend fun fetchSavedPhotos() = withContext(Dispatchers.IO) {
-        val uris = mutableListOf(Uri.EMPTY).apply { clear() }
+    private val galleryCache = object : android.util.LruCache<String, Bitmap>(
+        ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt().coerceAtLeast(4096)
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+
+    private suspend fun fetchSavedPhotos(): MutableList<Uri> = withContext(Dispatchers.IO) {
+        val uris = mutableListOf<Uri>()
         try {
-            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID),
-                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("%GeoCam%"), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
+            val projection = arrayOf(MediaStore.Images.Media._ID)
+            val selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+            val selectionArgs = arrayOf("%GeoCam%")
+            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                while (cursor.moveToNext()) uris.add(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idCol)))
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    uris.add(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id))
+                }
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) {
+            android.util.Log.e("GeoCam", "fetchSavedPhotos failed", e)
+        }
         uris
     }
 
@@ -412,17 +436,24 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun openSwipeableRegistryGallery() {
+    private fun openSwipeableGallery() {
         lifecycleScope.launch {
             val uris = fetchSavedPhotos()
             if (uris.isEmpty()) {
-                AlertDialog.Builder(this@MainActivity).setTitle("No Captured Photos Yet")
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("No Captured Photos Yet")
                     .setMessage("Your GeoCamera folder is empty. Tap the shutter button when GPS is READY to capture your first photo.")
-                    .setPositiveButton("OK", null).show(); return@launch
+                    .setPositiveButton("OK", null)
+                    .show()
+                return@launch
             }
-            var currentIndex = 0
-            val decorView = window.decorView as ViewGroup
 
+            var currentIndex = 0
+            var isClosing = false
+            val decorView = window.decorView as ViewGroup
+            val displayMetrics = resources.displayMetrics
+            val fallbackW = displayMetrics.widthPixels.coerceAtLeast(720)
+            val fallbackH = displayMetrics.heightPixels.coerceAtLeast(1280)
             val root = FrameLayout(this@MainActivity).apply {
                 setBackgroundColor(Color.BLACK)
                 isClickable = true
@@ -433,33 +464,93 @@ class MainActivity : AppCompatActivity() {
                 scaleY = 0.96f
             }
 
-            val closeGallery = {
+            val closeGallery: () -> Unit = closeGallery@{
+                if (isClosing) return@closeGallery
+                isClosing = true
                 activeGalleryOverlay = null
-                root.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(150).withEndAction {
-                    decorView.removeView(root)
-                    startCamera()
-                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                        startLiveLocationUpdates()
+                root.animate()
+                    .alpha(0f)
+                    .scaleX(0.96f)
+                    .scaleY(0.96f)
+                    .setDuration(150)
+                    .withEndAction {
+                        decorView.removeView(root)
+                        galleryCache.evictAll()
+                        startCamera()
+                        if (ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            startLiveLocationUpdates()
+                        }
                     }
-                }.start()
+                    .start()
             }
 
             val lm = LinearLayoutManager(this@MainActivity, LinearLayoutManager.HORIZONTAL, false)
             val recycler = RecyclerView(this@MainActivity).apply {
                 layoutManager = lm
+                setHasFixedSize(true)
+                setItemViewCacheSize(2)
                 adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = object : RecyclerView.ViewHolder(ImageView(parent.context).apply {
-                        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                    }) {}
-                    override fun getItemCount() = uris.size
+                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                        val imageView = ImageView(parent.context).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        }
+                        return object : RecyclerView.ViewHolder(imageView) {}
+                    }
+
+                    override fun getItemCount(): Int = uris.size
+
                     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
-                        (holder.itemView as ImageView).setImageURI(uris.elementAt(pos))
+                        val imageView = holder.itemView as ImageView
+                        val uri = uris[pos]
+                        val cacheKey = uri.toString()
+
+                        (imageView.tag as? kotlinx.coroutines.Job)?.cancel()
+                        imageView.tag = null
+
+                        galleryCache.get(cacheKey)?.let { cached ->
+                            if (!cached.isRecycled) {
+                                imageView.setImageBitmap(cached)
+                                return
+                            }
+                        }
+
+                        imageView.setImageDrawable(null)
+                        val reqW = holder.itemView.width.takeIf { w -> w > 0 } ?: fallbackW
+                        val reqH = holder.itemView.height.takeIf { h -> h > 0 } ?: fallbackH
+
+                        val job = lifecycleScope.launch {
+                            val decoded = withContext(Dispatchers.IO) {
+                                decodeSampledBitmap(uri, reqW, reqH)
+                            }
+                            if (decoded != null && isActive) {
+                                galleryCache.put(cacheKey, decoded)
+                                imageView.setImageBitmap(decoded)
+                            }
+                        }
+                        imageView.tag = job
+                    }
+
+                    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+                        val imageView = holder.itemView as ImageView
+                        (imageView.tag as? kotlinx.coroutines.Job)?.cancel()
+                        imageView.tag = null
+                        imageView.setImageDrawable(null)
                     }
                 }
             }
             PagerSnapHelper().attachToRecyclerView(recycler)
-            root.addView(recycler, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            root.addView(
+                recycler,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
 
             val topHeader = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -501,9 +592,13 @@ class MainActivity : AppCompatActivity() {
             recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     val pos = lm.findFirstVisibleItemPosition()
-                    if (pos >= 0) { currentIndex = pos; counterTv.text = "${pos + 1} / ${uris.size}" }
+                    if (pos >= 0) {
+                        currentIndex = pos
+                        counterTv.text = "${pos + 1} / ${uris.size}"
+                    }
                 }
             })
+
             btnMenu.setOnClickListener { anchor ->
                 animateTap(anchor) {
                     val uri = uris.getOrNull(currentIndex) ?: return@animateTap
@@ -515,17 +610,40 @@ class MainActivity : AppCompatActivity() {
                     menu.menu.add(0, 5, 4, "Rename")
                     menu.setOnMenuItemClickListener { item ->
                         when (item.itemId) {
-                            1 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type = "image/jpeg"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }, "Share Property Photo"))
-                            2 -> AlertDialog.Builder(this@MainActivity).setTitle("Delete Photo?").setMessage("Remove this photo from GeoCam?")
+                            1 -> startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/jpeg"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    },
+                                    "Share Photo"
+                                )
+                            )
+                            2 -> AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Delete Photo?")
+                                .setMessage("Remove this photo from GeoCam?")
                                 .setPositiveButton("Delete") { _, _ ->
                                     try {
-                                        contentResolver.delete(uri, null, null); uris.removeAt(currentIndex); refreshBottomLeftThumbnail()
-                                        if (uris.isEmpty()) closeGallery()
-                                        else { recycler.adapter?.notifyDataSetChanged(); currentIndex = currentIndex.coerceAtMost(uris.size - 1); counterTv.text = "${currentIndex + 1} / ${uris.size}" }
-                                    } catch (e: Exception) {}
-                                }.setNegativeButton("Cancel", null).show()
+                                        val removedIndex = currentIndex
+                                        val removedUri = uris.removeAt(removedIndex)
+                                        galleryCache.remove(removedUri.toString())
+                                        contentResolver.delete(removedUri, null, null)
+                                        refreshBottomLeftThumbnail()
+                                        if (uris.isEmpty()) {
+                                            closeGallery()
+                                        } else {
+                                            recycler.adapter?.notifyItemRemoved(removedIndex)
+                                            currentIndex = removedIndex.coerceAtMost(uris.size - 1)
+                                            recycler.adapter?.notifyItemRangeChanged(currentIndex, uris.size - currentIndex)
+                                            counterTv.text = "${currentIndex + 1} / ${uris.size}"
+                                        }
+                                    } catch (e: Exception) {
+                                        android.util.Log.e("GeoCam", "Delete photo failed", e)
+                                    }
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
                             3 -> showPhotoPropertiesDialog(uri)
                             4 -> printPhoto(uri)
                             5 -> showRenamePhotoDialog(uri)
@@ -539,7 +657,7 @@ class MainActivity : AppCompatActivity() {
             activeGalleryOverlay = root
             stopCamera()
             stopLocationUpdates()
-            decorView.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            decorView.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start()
         }
     }
@@ -615,48 +733,127 @@ class MainActivity : AppCompatActivity() {
             camera = null
         } catch (e: Exception) {}
     }
+    private fun decodeSampledBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
 
-    private fun startCamera() {
-        val future = ProcessCameraProvider.getInstance(this)
-        future.addListener({
-            try {
-                val provider = future.get()
-                cameraProvider = provider
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(viewFinder.surfaceProvider) }
-                imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
-                provider.unbindAll()
-                camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
-                val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
-                runOnUiThread {
-                    btnFlashToggle.visibility = if (hasFlash) View.VISIBLE else View.GONE
-                    isTorchOn = false
-                    btnFlashToggle.text = "⚡"
-                    btnFlashToggle.setTextColor(0xFFFFFFFF.toInt())
-                }
-            } catch (e: Exception) {}
-        }, ContextCompat.getMainExecutor(this))
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds, reqWidth, reqHeight)
+        }
+        return contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)
+        }
     }
 
-    private fun captureInstantPhoto() {
-        val loc = latestLocation ?: return; val capture = imageCapture ?: return
-        btnCapture.isEnabled = false; val mapSnapshot = captureMapViewBitmap()
-        capture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() 
-        {
+    private fun calculateInSampleSize(
+        options: BitmapFactory.Options,
+        reqWidth: Int,
+        reqHeight: Int
+    ): Int {
+        val (height, width) = options.outHeight to options.outWidth
+        var inSampleSize = 1
+        if (height > reqHeight || width > reqWidth) {
+            val halfHeight = height / 2
+            val halfWidth = width / 2
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize
+    }
+private fun startCamera() {
+    val future = ProcessCameraProvider.getInstance(this)
+    future.addListener({
+        try {
+            val provider = future.get()
+            cameraProvider = provider
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(viewFinder.surfaceProvider)
+            }
+            imageCapture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setFlashMode(if (isTorchOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+                .build()
+            provider.unbindAll()
+            camera = provider.bindToLifecycle(
+                this,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview,
+                imageCapture
+            )
+            val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
+            btnFlashToggle.visibility = if (hasFlash) View.VISIBLE else View.GONE
+            isTorchOn = false
+            btnFlashToggle.text = "⚡"
+            btnFlashToggle.setTextColor(0xFFFFFFFF.toInt())
+        } catch (e: Exception) {
+            android.util.Log.e("GeoCam", "startCamera failed", e)
+        }
+    }, ContextCompat.getMainExecutor(this))
+}
+private fun captureInstantPhoto() {
+    val loc = latestLocation ?: return
+    val capture = imageCapture ?: return
+    if (!btnCapture.isEnabled) return
+
+    btnCapture.isEnabled = false
+    val mapSnapshot = captureMapViewBitmap()
+
+    capture.takePicture(
+        cameraExecutor,
+        object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val raw = image.toBitmap()
-                val matrix = Matrix().apply { postRotate(image.imageInfo.rotationDegrees.toFloat()) }
-                val bitmap = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-                raw.recycle(); image.close()
                 lifecycleScope.launch {
-                    val data = latestGeoData ?: GeoLocationHelper.buildGeoData(this@MainActivity, loc, currentLandNote)
-                    val savedUri = withContext(Dispatchers.Default) { PhotoStamper.stampAndSaveForRegistry(this@MainActivity, bitmap, mapSnapshot, data, loc, selectedSizeMode) }
-                    bitmap.recycle(); btnCapture.isEnabled = true
-                    if (savedUri != null) { ivLastCapturedThumb.setImageURI(null); ivLastCapturedThumb.setImageURI(savedUri); Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show() }
+                    var rotated: Bitmap? = null
+                    try {
+                        val rotation = image.imageInfo.rotationDegrees.toFloat()
+                        rotated = withContext(Dispatchers.Default) {
+                            val raw = image.toBitmap()
+                            val matrix = Matrix().apply { postRotate(rotation) }
+                            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+                                if (it !== raw) raw.recycle()
+                            }
+                        }
+                        val data = latestGeoData ?: GeoLocationHelper.buildGeoData(
+                            this@MainActivity, loc, currentLandNote
+                        )
+                        val savedUri = withContext(Dispatchers.IO) {
+                            PhotoStamper.stampAndSaveForRegistry(
+                                this@MainActivity, rotated, mapSnapshot, data, loc, selectedSizeMode
+                            )
+                        }
+                        
+                        if (savedUri != null) {
+                            val thumb: Bitmap? = withContext(Dispatchers.IO) {
+                            decodeSampledBitmap(savedUri, 240, 240)
+                            }
+                            if (thumb != null) {
+                                ivLastCapturedThumb.setImageBitmap(thumb)
+                            }
+                            Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.e("GeoCam", "captureInstantPhoto failed", e)
+                    } finally {
+                        image.close()
+                        rotated?.recycle()
+                        mapSnapshot?.recycle()
+                        btnCapture.isEnabled = true
+                    }
                 }
             }
-            override fun onError(e: ImageCaptureException) { btnCapture.isEnabled = true }
-        })
-    }
+
+            override fun onError(e: ImageCaptureException) {
+                mapSnapshot?.recycle()
+                runOnUiThread { btnCapture.isEnabled = true }
+            }
+        }
+    )
+}
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
