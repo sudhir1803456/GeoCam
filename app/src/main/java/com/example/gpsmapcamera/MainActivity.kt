@@ -77,6 +77,10 @@ import kotlinx.coroutines.isActive
 import android.os.Handler
 import androidx.camera.core.CameraEffect
 import androidx.camera.effects.OverlayEffect
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "GeoCam"
@@ -147,33 +151,26 @@ class MainActivity : AppCompatActivity() {
         else Toast.makeText(this, "Camera & Location permissions required.", Toast.LENGTH_LONG).show()
     }
 
-    private fun createVideoGeoOverlayEffect(): OverlayEffect {
-        val effect = OverlayEffect(
-            CameraEffect.VIDEO_CAPTURE,
-            0,
-            Handler(Looper.getMainLooper())
-        ) { error ->
-            Log.e(TAG, "Video OverlayEffect error", error)
-        }
+    private fun drawGeoOverlayFrame(
+        canvas: Canvas,
+        rotationDegrees: Int
+    ): Boolean {
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-    effect.setOnDrawListener { frame ->
-            val canvas = frame.overlayCanvas
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val loc = latestLocation
+        val geo = latestGeoData
+            ?: loc?.let { GeoLocationHelper.buildLivePreviewData(it, currentLandNote) }
+            ?: return true
 
-            val loc = latestLocation
-            val geo = latestGeoData ?: loc?.let { GeoLocationHelper.buildLivePreviewData(it, currentLandNote) }
-                ?: return@setOnDrawListener true
-
+        val rootSave = canvas.save()
+        try {
             val rawW = canvas.width.toFloat()
             val rawH = canvas.height.toFloat()
-            val rotation = frame.rotationDegrees // 90 or 270 when holding phone in portrait
 
-            canvas.save()
             val w: Float
             val h: Float
-            when (rotation) {
+            when (rotationDegrees) {
                 90 -> {
-                    // Buffer needs 270° (-90°) counter-rotation so upright content matches +90° MP4 display rotation
                     canvas.translate(0f, rawH)
                     canvas.rotate(-90f)
                     w = rawH
@@ -203,51 +200,141 @@ class MainActivity : AppCompatActivity() {
                 lastVideoMapCaptureMs = now
             }
 
-            val bannerH = (h * 0.16f).coerceAtLeast(160f)
-            val margin = 24f
-            val top = h - bannerH - margin
+            val margin = (minOf(w, h) * 0.025f).coerceAtLeast(18f)
+            val horizontalPad = 14f
+            val verticalPad = 12f
+            val gapBetweenMapAndText = 14f
+
+            // 1. Measure text layout first so the card fits tightly around content
+            val maxCardWidth = (w - margin * 2f).coerceAtLeast(120f)
+            val hasMap = cachedVideoMapBitmap?.let { !it.isRecycled } == true
+            val initialMapSize = if (hasMap) {
+                (minOf(w, h) * 0.18f).coerceIn(80f, maxCardWidth * 0.25f)
+            } else {
+                0f
+            }
+            val textLeftLocal = if (hasMap) {
+                horizontalPad + initialMapSize + gapBetweenMapAndText
+            } else {
+                horizontalPad
+            }
+            val textWidth = (maxCardWidth - textLeftLocal - horizontalPad).coerceAtLeast(80f).toInt()
+
+            val lines = listOfNotNull(
+                geo.cityTitle.takeIf { it.isNotBlank() },
+                geo.fullAddress.takeIf { it.isNotBlank() },
+                geo.coordinates.takeIf { it.isNotBlank() },
+                listOfNotNull(
+                    geo.timestamp.takeIf { it.isNotBlank() },
+                    geo.note.takeIf { it.isNotBlank() }
+                ).joinToString("  •  ").takeIf { it.isNotBlank() }
+            )
+
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minOf(w, h) * 0.025f).coerceIn(14f, 25f)
+            }
+
+            val text = lines.joinToString("\n")
+            val layout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                StaticLayout.Builder
+                    .obtain(text, 0, text.length, paint, textWidth)
+                    .setMaxLines(7)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                StaticLayout(
+                    text, paint, textWidth,
+                    Layout.Alignment.ALIGN_NORMAL, 1.0f, 0f, false
+                )
+            }
+
+            // 2. Match map height to text block height and wrap card tightly
+            val mapSize = if (hasMap) {
+                layout.height.toFloat().coerceIn(80f, maxCardWidth * 0.26f)
+            } else {
+                0f
+            }
+            val contentHeight = maxOf(mapSize, layout.height.toFloat())
+            val bannerH = (contentHeight + verticalPad * 2f).coerceAtMost(h * 0.35f)
+            val bottom = h - margin
+            val top = bottom - bannerH
             val left = margin
             val right = w - margin
-            val bottom = h - margin
+            val cardRect = RectF(left, top, right, bottom)
 
             val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#CC0F172A")
+                color = Color.parseColor("#E60F172A")
             }
-            canvas.drawRoundRect(RectF(left, top, right, bottom), 18f, 18f, cardPaint)
+            canvas.drawRoundRect(cardRect, 18f, 18f, cardPaint)
 
-            var textX = left + 18f
-            cachedVideoMapBitmap?.let { mapBmp ->
-                if (!mapBmp.isRecycled) {
-                    val mapSize = (bannerH - 24f).coerceAtLeast(64f)
-                    val dst = RectF(left + 12f, top + 12f, left + 12f + mapSize, top + 12f + mapSize)
-                    canvas.drawBitmap(mapBmp, null, dst, null)
-                    textX = dst.right + 16f
+            val cardSave = canvas.save()
+            try {
+                canvas.clipRect(cardRect)
+
+                if (hasMap) {
+                    cachedVideoMapBitmap?.let { mapBmp ->
+                        val mapTop = top + (bannerH - mapSize) / 2f
+                        val dst = RectF(
+                            left + horizontalPad,
+                            mapTop,
+                            left + horizontalPad + mapSize,
+                            mapTop + mapSize
+                        )
+                        val mapSave = canvas.save()
+                        try {
+                            val mapClipPath = Path().apply {
+                                addRoundRect(dst, 12f, 12f, Path.Direction.CW)
+                            }
+                            canvas.clipPath(mapClipPath)
+                            canvas.drawBitmap(mapBmp, null, dst, null)
+                        } finally {
+                            canvas.restoreToCount(mapSave)
+                        }
+                    }
                 }
-            }
 
-            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = (bannerH * 0.18f).coerceIn(22f, 40f)
-                isFakeBoldText = true
+                val finalTextLeft = if (hasMap) {
+                    left + horizontalPad + mapSize + gapBetweenMapAndText
+                } else {
+                    left + horizontalPad
+                }
+                val textTop = top + (bannerH - layout.height) / 2f
+                val textSave = canvas.save()
+                try {
+                    canvas.translate(finalTextLeft, textTop)
+                    layout.draw(canvas)
+                } finally {
+                    canvas.restoreToCount(textSave)
+                }
+            } finally {
+                canvas.restoreToCount(cardSave)
             }
-            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#E2E8F0")
-                textSize = (bannerH * 0.13f).coerceIn(16f, 28f)
-            }
-
-            var y = top + titlePaint.textSize + 12f
-            val gap = bodyPaint.textSize + 8f
-            canvas.drawText(geo.cityTitle, textX, y, titlePaint)
-            y += gap
-            canvas.drawText(geo.fullAddress.take(64), textX, y, bodyPaint)
-            y += gap
-            canvas.drawText(geo.coordinates, textX, y, bodyPaint)
-            y += gap
-            canvas.drawText("${geo.timestamp}  •  ${geo.note}", textX, y, bodyPaint)
-
-            canvas.restore()
-            true
+        } finally {
+            canvas.restoreToCount(rootSave)
         }
+
+        return true
+    }
+
+    private fun createVideoGeoOverlayEffect(): OverlayEffect {
+        val effect = OverlayEffect(
+            CameraEffect.VIDEO_CAPTURE,
+            0, // queueDepth = 0 for synchronous drawing inside setOnDrawListener
+            Handler(Looper.getMainLooper()),
+            androidx.core.util.Consumer<Throwable> { throwable ->
+                Log.e(TAG, "OverlayEffect error", throwable)
+            }
+        )
+
+        effect.setOnDrawListener { frame ->
+            drawGeoOverlayFrame(
+                canvas = frame.overlayCanvas,
+                rotationDegrees = frame.rotationDegrees
+            )
+        }
+
         return effect
     }
     private val videoPermissionLauncher =
