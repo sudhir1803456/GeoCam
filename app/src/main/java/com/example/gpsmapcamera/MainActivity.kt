@@ -74,6 +74,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.util.concurrent.Executors
 import kotlinx.coroutines.isActive
+import android.os.Handler
+import androidx.camera.core.CameraEffect
+import androidx.camera.effects.OverlayEffect
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "GeoCam"
@@ -130,7 +133,9 @@ class MainActivity : AppCompatActivity() {
     private var currentLandNote: String = ""
     private var tilesLoaded = 0
     private lateinit var galleryController: SwipeableGalleryController
-
+    private var pendingVideoWithAudio = false
+    private var cachedVideoMapBitmap: Bitmap? = null
+    private var lastVideoMapCaptureMs = 0L
     private val requiredPermissions = arrayOf(
         Manifest.permission.CAMERA,
         Manifest.permission.ACCESS_FINE_LOCATION,
@@ -141,12 +146,140 @@ class MainActivity : AppCompatActivity() {
         if (perms[Manifest.permission.CAMERA] == true && perms[Manifest.permission.ACCESS_FINE_LOCATION] == true) verifyGpsAndStart()
         else Toast.makeText(this, "Camera & Location permissions required.", Toast.LENGTH_LONG).show()
     }
-    private val videoPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        val allGranted = videoPermissionsRequired().all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+
+    private fun createVideoGeoOverlayEffect(): OverlayEffect {
+        val effect = OverlayEffect(
+            CameraEffect.VIDEO_CAPTURE,
+            0,
+            Handler(Looper.getMainLooper())
+        ) { error ->
+            Log.e(TAG, "Video OverlayEffect error", error)
         }
-        if (allGranted && isVideoMode) startVideoRecording()
-        else Toast.makeText(this, "Microphone and storage permissions are required to record video.", Toast.LENGTH_LONG).show()
+
+    effect.setOnDrawListener { frame ->
+            val canvas = frame.overlayCanvas
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+            val loc = latestLocation
+            val geo = latestGeoData ?: loc?.let { GeoLocationHelper.buildLivePreviewData(it, currentLandNote) }
+                ?: return@setOnDrawListener true
+
+            val rawW = canvas.width.toFloat()
+            val rawH = canvas.height.toFloat()
+            val rotation = frame.rotationDegrees // 90 or 270 when holding phone in portrait
+
+            canvas.save()
+            val w: Float
+            val h: Float
+            when (rotation) {
+                90 -> {
+                    // Buffer needs 270° (-90°) counter-rotation so upright content matches +90° MP4 display rotation
+                    canvas.translate(0f, rawH)
+                    canvas.rotate(-90f)
+                    w = rawH
+                    h = rawW
+                }
+                270 -> {
+                    canvas.translate(rawW, 0f)
+                    canvas.rotate(90f)
+                    w = rawH
+                    h = rawW
+                }
+                180 -> {
+                    canvas.translate(rawW, rawH)
+                    canvas.rotate(180f)
+                    w = rawW
+                    h = rawH
+                }
+                else -> {
+                    w = rawW
+                    h = rawH
+                }
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            if (cachedVideoMapBitmap == null || now - lastVideoMapCaptureMs > 1_000L) {
+                captureMapViewBitmap()?.let { cachedVideoMapBitmap = it }
+                lastVideoMapCaptureMs = now
+            }
+
+            val bannerH = (h * 0.16f).coerceAtLeast(160f)
+            val margin = 24f
+            val top = h - bannerH - margin
+            val left = margin
+            val right = w - margin
+            val bottom = h - margin
+
+            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#CC0F172A")
+            }
+            canvas.drawRoundRect(RectF(left, top, right, bottom), 18f, 18f, cardPaint)
+
+            var textX = left + 18f
+            cachedVideoMapBitmap?.let { mapBmp ->
+                if (!mapBmp.isRecycled) {
+                    val mapSize = (bannerH - 24f).coerceAtLeast(64f)
+                    val dst = RectF(left + 12f, top + 12f, left + 12f + mapSize, top + 12f + mapSize)
+                    canvas.drawBitmap(mapBmp, null, dst, null)
+                    textX = dst.right + 16f
+                }
+            }
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (bannerH * 0.18f).coerceIn(22f, 40f)
+                isFakeBoldText = true
+            }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E2E8F0")
+                textSize = (bannerH * 0.13f).coerceIn(16f, 28f)
+            }
+
+            var y = top + titlePaint.textSize + 12f
+            val gap = bodyPaint.textSize + 8f
+            canvas.drawText(geo.cityTitle, textX, y, titlePaint)
+            y += gap
+            canvas.drawText(geo.fullAddress.take(64), textX, y, bodyPaint)
+            y += gap
+            canvas.drawText(geo.coordinates, textX, y, bodyPaint)
+            y += gap
+            canvas.drawText("${geo.timestamp}  •  ${geo.note}", textX, y, bodyPaint)
+
+            canvas.restore()
+            true
+        }
+        return effect
+    }
+    private val videoPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            val storageOk = Build.VERSION.SDK_INT > Build.VERSION_CODES.P ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+            val audioOk = !pendingVideoWithAudio ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+            if (!storageOk) {
+                Toast.makeText(this, "Storage permission is required to record video.", Toast.LENGTH_SHORT).show()
+                return@registerForActivityResult
+            }
+            if (pendingVideoWithAudio && !audioOk) {
+                Toast.makeText(this, "Mic permission denied — recording video without audio.", Toast.LENGTH_SHORT).show()
+            }
+            if (isVideoMode) {
+                startVideoRecording(withAudio = pendingVideoWithAudio && audioOk)
+            }
+        }
+
+    private fun videoPermissionsRequired(includeAudio: Boolean): Array<String> {
+        val permissions = mutableListOf<String>()
+        if (includeAudio) {
+            permissions.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        return permissions.toTypedArray()
     }
     private val btnFlashToggle by lazy { findViewById<Button>(R.id.btnFlashToggle) }
     private var isTorchOn = false
@@ -255,22 +388,39 @@ class MainActivity : AppCompatActivity() {
             btnCapture.isEnabled = true
         }
     }
-    private fun videoPermissionsRequired(): Array<String> {
-        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
-        return permissions.toTypedArray()
-    }
+
     private fun requestVideoRecording() {
-        val missing = videoPermissionsRequired().filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        if (isRecordingVideo) {
+            stopVideoRecording()
+            return
         }
-        if (missing.isEmpty()) {
-            startVideoRecording()
-        } else {
-            videoPermissionLauncher.launch(missing.toTypedArray())
-        }
+        AlertDialog.Builder(this)
+            .setTitle("Record Audio?")
+            .setMessage("Do you want to record audio along with the video?")
+            .setPositiveButton("Yes") { _, _ ->
+                pendingVideoWithAudio = true
+                val missing = videoPermissionsRequired(includeAudio = true).filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) {
+                    startVideoRecording(withAudio = true)
+                } else {
+                    videoPermissionLauncher.launch(missing.toTypedArray())
+                }
+            }
+            .setNegativeButton("No") { _, _ ->
+                pendingVideoWithAudio = false
+                val missing = videoPermissionsRequired(includeAudio = false).filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) {
+                    startVideoRecording(withAudio = false)
+                } else {
+                    videoPermissionLauncher.launch(missing.toTypedArray())
+                }
+            }
+            .setNeutralButton("Cancel", null)
+            .show()
     }
     private fun initFlashButton() {
         btnFlashToggle.setOnClickListener {
@@ -686,6 +836,8 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {}
     }
 
+private var activeVideoOverlayEffect: OverlayEffect? = null
+
 private fun startCamera() {
     val future = ProcessCameraProvider.getInstance(this)
     future.addListener({
@@ -712,12 +864,27 @@ private fun startCamera() {
                     .build()
                 useCases.add(imageCapture!!)
             }
+
+            activeVideoOverlayEffect = null
+
             provider.unbindAll()
-            camera = provider.bindToLifecycle(
-                this,
-                CameraSelector.DEFAULT_BACK_CAMERA,
-                *useCases.toTypedArray()
-            )
+            camera = if (isVideoMode && videoCapture != null) {
+                val effect = createVideoGeoOverlayEffect()
+                activeVideoOverlayEffect = effect
+                val group = UseCaseGroup.Builder()
+                    .addUseCase(preview)
+                    .addUseCase(videoCapture!!)
+                    .addEffect(effect)
+                    .build()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+            } else {
+                provider.bindToLifecycle(
+                    this,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    *useCases.toTypedArray()
+                )
+            }
+
             val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
             btnFlashToggle.visibility = if (hasFlash) View.VISIBLE else View.GONE
             isTorchOn = false
@@ -728,20 +895,90 @@ private fun startCamera() {
         }
     }, ContextCompat.getMainExecutor(this))
 }
-private fun startVideoRecording() {
-    val location = latestLocation
-    if (location == null || location.accuracy > maxAllowedAccuracyMeters) {
-        Toast.makeText(this, "Wait for an accurate GPS location before recording.", Toast.LENGTH_SHORT).show()
-        return
+private var recordingTimerJob: Job? = null
+private var recordingElapsedMs = 0L
+
+private var savedHudGravity: Int? = null
+private var savedHudTopMargin: Int? = null
+
+private fun startRecordingTimer(initialElapsedMs: Long = 0L) {
+    recordingElapsedMs = initialElapsedMs
+    recordingTimerJob?.cancel()
+    tvGestureHud.removeCallbacks(hideHudRunnable)
+
+    val lp = tvGestureHud.layoutParams
+    if (lp is FrameLayout.LayoutParams) {
+        if (savedHudGravity == null) {
+            savedHudGravity = lp.gravity
+            savedHudTopMargin = lp.topMargin
+        }
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        lp.topMargin = (56f * resources.displayMetrics.density).toInt()
+        tvGestureHud.layoutParams = lp
+    } else if (lp is androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
+        if (savedHudTopMargin == null) {
+            savedHudTopMargin = lp.topMargin
+        }
+        lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET
+        lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.topMargin = (56f * resources.displayMetrics.density).toInt()
+        tvGestureHud.layoutParams = lp
     }
-    val capture = videoCapture
-    if (capture == null) {
-        Toast.makeText(this, "Video camera is not ready.", Toast.LENGTH_SHORT).show()
-        return
+
+    tvGestureHud.visibility = View.VISIBLE
+    tvGestureHud.setTextColor(0xFFFF5252.toInt())
+    updateRecordingTimerLabel(recordingElapsedMs)
+
+    val anchorRealtimeMs = SystemClock.elapsedRealtime() - recordingElapsedMs
+    recordingTimerJob = lifecycleScope.launch {
+        while (isActive && isRecordingVideo) {
+            recordingElapsedMs = (SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L)
+            updateRecordingTimerLabel(recordingElapsedMs)
+            delay(500L)
+        }
     }
-    try {
+}
+
+private fun stopRecordingTimer() {
+    recordingTimerJob?.cancel()
+    recordingTimerJob = null
+    recordingElapsedMs = 0L
+
+    val lp = tvGestureHud.layoutParams
+    if (lp is FrameLayout.LayoutParams && savedHudGravity != null) {
+        lp.gravity = savedHudGravity!!
+        lp.topMargin = savedHudTopMargin ?: 0
+        tvGestureHud.layoutParams = lp
+    } else if (lp is androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) {
+        lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+        lp.topMargin = savedHudTopMargin ?: 0
+        tvGestureHud.layoutParams = lp
+    }
+    savedHudGravity = null
+    savedHudTopMargin = null
+
+    tvGestureHud.setTextColor(0xFFFFFFFF.toInt())
+    tvGestureHud.visibility = View.GONE
+}
+
+private fun updateRecordingTimerLabel(elapsedMs: Long) {
+    val totalSeconds = elapsedMs / 1000L
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    val audioState = if (pendingVideoWithAudio) "MIC" else "MUTED"
+    tvGestureHud.text = String.format(Locale.US, "REC %02d:%02d  [%s]", minutes, seconds, audioState)
+}
+
+@SuppressLint("MissingPermission")
+    private fun startVideoRecording(withAudio: Boolean) {
+        val vc = videoCapture ?: return
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "GeoCam_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "GeoCam_VID_${System.currentTimeMillis()}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/GeoCam")
@@ -751,50 +988,41 @@ private fun startVideoRecording() {
             contentResolver,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         ).setContentValues(values).build()
-        isRecordingVideo = true
-        updateCaptureModeUi()
-        val pendingRecording = capture.output
-            .prepareRecording(this, outputOptions)
-            .withAudioEnabled()
-        activeRecording = pendingRecording.start(ContextCompat.getMainExecutor(this)) { event ->
+
+        var pending = vc.output.prepareRecording(this, outputOptions)
+        if (withAudio) {
+            pending = pending.withAudioEnabled()
+        }
+
+        activeRecording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    tvGpsStatus.text = "REC 00:00"
-                    tvGpsStatus.setTextColor(0xFFFF3B30.toInt())
+                    isRecordingVideo = true
+                    updateCaptureModeUi()
+                    startRecordingTimer(0L)
                 }
                 is VideoRecordEvent.Status -> {
-                    val seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
-                    tvGpsStatus.text = String.format(Locale.US, "REC %02d:%02d", seconds / 60, seconds % 60)
-                    tvGpsStatus.setTextColor(0xFFFF3B30.toInt())
+                    if (isRecordingVideo) {
+                        recordingElapsedMs = event.recordingStats.recordedDurationNanos / 1_000_000L
+                        updateRecordingTimerLabel(recordingElapsedMs)
+                    }
                 }
                 is VideoRecordEvent.Finalize -> {
-                    activeRecording = null
                     isRecordingVideo = false
+                    activeRecording = null
                     updateCaptureModeUi()
-                    latestLocation?.let { evaluateAccuracyAndUpdateUi(it) } ?: run {
-                        btnCapture.isEnabled = false
-                        tvGpsStatus.text = "Searching GPS..."
-                        tvGpsStatus.setTextColor(0xFFFFEB3B.toInt())
-                    }
                     if (event.hasError()) {
-                        Log.e(TAG, "Video recording failed with error ${event.error}")
-                        Toast.makeText(this, "Video could not be saved.", Toast.LENGTH_LONG).show()
+                        Log.e(TAG, "Video recording error: ${event.error}", event.cause)
                     } else {
-                        Toast.makeText(this, "Video saved to Movies/GeoCam.", Toast.LENGTH_LONG).show()
+                        refreshBottomLeftThumbnail(event.outputResults.outputUri)
                     }
                 }
             }
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Unable to start video recording", e)
-        activeRecording = null
-        isRecordingVideo = false
-        updateCaptureModeUi()
-        latestLocation?.let { evaluateAccuracyAndUpdateUi(it) }
-        Toast.makeText(this, "Unable to start video recording.", Toast.LENGTH_LONG).show()
     }
-}
+
 private fun stopVideoRecording() {
+    stopRecordingTimer()
     val recording = activeRecording ?: return
     btnCapture.isEnabled = false
     tvGpsStatus.text = "SAVING VIDEO..."
@@ -874,14 +1102,12 @@ private fun captureInstantPhoto() {
 
     override fun onResume() { super.onResume(); osmMapView.onResume(); if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startLiveLocationUpdates() }
     override fun onPause() { if (isRecordingVideo) stopVideoRecording(); super.onPause(); osmMapView.onPause(); stopLocationUpdates() }
-    override fun onDestroy() 
-    {
-        if (isRecordingVideo) stopVideoRecording()    
-        override fun onDestroy() {
+    override fun onDestroy() {
+        if (isRecordingVideo) stopVideoRecording()
         if (::galleryController.isInitialized) {
             galleryController.release()
         }
         super.onDestroy()
-        }
     }
+
 }
