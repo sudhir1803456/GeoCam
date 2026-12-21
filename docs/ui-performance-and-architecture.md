@@ -30,6 +30,8 @@ optimizations identified below:
   map recenter/redraw work for movement under five metres, renders
   coordinates/time/note without waiting for reverse geocoding, and serializes
   address requests with distance and retry throttling.
+- Detects an intentional drag of the satellite map and recenters it to the
+  latest valid GPS fix shortly after the drag ends; taps do not trigger this.
 
 These are implementation changes, not proof of smoother frame times. Device
 profiling, agreed performance budgets, and comparison against a baseline
