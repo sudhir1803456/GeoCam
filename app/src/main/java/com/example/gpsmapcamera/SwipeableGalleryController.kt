@@ -203,11 +203,16 @@ class SwipeableGalleryController(
                         val uri = uris[pos]
                         val cacheKey = uri.toString()
 
+                        if (imageView.tag == cacheKey &&
+                            (imageView.drawable != null || decodeJobs[imageView]?.isActive == true)
+                        ) {
+                            return
+                        }
+
                         decodeJobs.remove(imageView)?.cancel()
                         imageView.tag = cacheKey
                         imageView.setBackgroundColor(Color.parseColor("#1E293B"))
                         imageView.setImageDrawable(null)
-                        if (pos != currentIndex) return
 
                         val reqW = imageView.width.takeIf { it > 0 } ?: fallbackW
                         val reqH = imageView.height.takeIf { it > 0 } ?: fallbackH
@@ -293,7 +298,6 @@ class SwipeableGalleryController(
                         if (pos in uris.indices) {
                             currentIndex = pos
                             counterTv.text = "${pos + 1} / ${uris.size}"
-                            recycler.adapter?.notifyItemChanged(pos)
                             val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
                             val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
                             prefetchAdjacent(pos, prefetchDirection, uris, reqW, reqH)
