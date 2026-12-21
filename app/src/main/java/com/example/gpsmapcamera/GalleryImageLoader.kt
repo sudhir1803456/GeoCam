@@ -178,9 +178,8 @@ internal class GalleryImageLoader(context: Context, private val tag: String = "G
             }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(request.uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return null
+            val boundsStream = resolver.openInputStream(request.uri) ?: return null
+            boundsStream.use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
 
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
