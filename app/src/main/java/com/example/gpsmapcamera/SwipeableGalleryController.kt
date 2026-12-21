@@ -187,12 +187,11 @@ class SwipeableGalleryController(
                     }
 
                     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                        val imageView = ImageView(parent.context).apply {
+                        val imageView = ZoomableImageView(parent.context).apply {
                             layoutParams = RecyclerView.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            scaleType = ImageView.ScaleType.FIT_CENTER
                             setBackgroundColor(Color.BLACK)
                         }
                         return object : RecyclerView.ViewHolder(imageView) {}
@@ -207,7 +206,7 @@ class SwipeableGalleryController(
 
                     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
                         if (pos !in uris.indices) return
-                        val imageView = holder.itemView as ImageView
+                        val imageView = holder.itemView as ZoomableImageView
                         val uri = uris[pos]
                         val cacheKey = uri.toString()
 
@@ -221,6 +220,7 @@ class SwipeableGalleryController(
                         imageView.tag = cacheKey
                         imageView.setBackgroundColor(Color.parseColor("#1E293B"))
                         imageView.setImageDrawable(null)
+                        imageView.resetZoom()
 
                         val reqW = imageView.width.takeIf { it > 0 } ?: fallbackW
                         val reqH = imageView.height.takeIf { it > 0 } ?: fallbackH
@@ -230,18 +230,21 @@ class SwipeableGalleryController(
                             if (!isActive || imageView.tag != cacheKey) return@launch
                             if (decoded != null && !decoded.isRecycled) {
                                 imageView.setImageBitmap(decoded)
+                                imageView.fitImageToView()
                             } else {
                                 imageView.setImageResource(android.R.drawable.ic_menu_report_image)
+                                imageView.fitImageToView()
                             }
                         }
                         decodeJobs[imageView] = job
                     }
 
                     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
-                        val imageView = holder.itemView as ImageView
+                        val imageView = holder.itemView as ZoomableImageView
                         decodeJobs.remove(imageView)?.cancel()
                         imageView.tag = null
                         imageView.setImageDrawable(null)
+                        imageView.resetZoom()
                     }
                 }
             }
