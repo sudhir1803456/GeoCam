@@ -88,7 +88,6 @@ class MainActivity : AppCompatActivity() {
 
     private var camera: androidx.camera.core.Camera? = null
     private var cameraProvider: ProcessCameraProvider? = null
-    private var activeGalleryOverlay: View? = null
     private var imageCapture: ImageCapture? = null
     private var currentZoomRatio = 1.0f
     private var currentExposureIndex = 0
@@ -368,19 +367,30 @@ class MainActivity : AppCompatActivity() {
                     if (wasDragged) {
                         mapView.postDelayed({
                             if (!isFinishing && !isDestroyed) {
-                                latestLocation?.let { loc ->
-                                    osmMapView.controller.setCenter(GeoPoint(loc.latitude, loc.longitude))
-                                    osmMapView.invalidate()
-                                    lastMapRenderedLocation = Location(loc)
-                                }
+                                recenterMapToLatestLocation()
                             }
                         }, MAP_RECENTER_AFTER_PAN_DELAY_MS)
                     }
                     wasDragged = false
                 }
-                MotionEvent.ACTION_CANCEL -> wasDragged = false
+                MotionEvent.ACTION_CANCEL -> {
+                    if (wasDragged) {
+                        mapView.postDelayed({
+                            if (!isFinishing && !isDestroyed) recenterMapToLatestLocation()
+                        }, MAP_RECENTER_AFTER_PAN_DELAY_MS)
+                    }
+                    wasDragged = false
+                }
             }
             false
+        }
+    }
+
+    private fun recenterMapToLatestLocation() {
+        latestLocation?.let { loc ->
+            osmMapView.controller.setCenter(GeoPoint(loc.latitude, loc.longitude))
+            osmMapView.invalidate()
+            lastMapRenderedLocation = Location(loc)
         }
     }
 
@@ -626,6 +636,7 @@ private fun captureInstantPhoto() {
     if (!btnCapture.isEnabled) return
 
     btnCapture.isEnabled = false
+    recenterMapToLatestLocation()
     val mapSnapshot = captureMapViewBitmap()
 
     capture.takePicture(
@@ -679,18 +690,11 @@ private fun captureInstantPhoto() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val overlay = activeGalleryOverlay
-        if (overlay != null) {
-            activeGalleryOverlay = null
-            (window.decorView as ViewGroup).removeView(overlay)
-            startCamera()
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                startLiveLocationUpdates()
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+        if (::galleryController.isInitialized && galleryController.close()) {
+            return
         }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     override fun onResume() { super.onResume(); osmMapView.onResume(); if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startLiveLocationUpdates() }
