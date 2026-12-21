@@ -60,7 +60,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
-
+    implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("com.google.openlocationcode:openlocationcode:1.0.4")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
