@@ -39,6 +39,7 @@ import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.gms.location.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
@@ -62,7 +63,11 @@ import android.graphics.BitmapFactory
 import java.util.concurrent.Executors
 import kotlinx.coroutines.isActive
 class MainActivity : AppCompatActivity() {
-    companion object { private const val TAG = "GeoCam" }
+    companion object {
+        private const val TAG = "GeoCam"
+        private const val MAP_UPDATE_DISTANCE_METERS = 5f
+        private const val GEO_DATA_STALE_DISTANCE_METERS = 10f
+    }
 
     private lateinit var viewFinder: PreviewView
     private lateinit var tvGpsStatus: TextView
@@ -97,6 +102,10 @@ class MainActivity : AppCompatActivity() {
     private var locationCallback: LocationCallback? = null
     private var latestLocation: Location? = null
     private var latestGeoData: GeoStampData? = null
+    private var lastMapRenderedLocation: Location? = null
+    private var pendingGeoLocation: Location? = null
+    private var geoDataUpdateJob: Job? = null
+    private var thumbnailRefreshJob: Job? = null
     private var currentLandNote: String = ""
     private var tilesLoaded = 0
     private lateinit var galleryController: SwipeableGalleryController
@@ -372,12 +381,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLiveOverlayPreview(loc: Location) {
+        val previewData = GeoLocationHelper.buildLivePreviewData(loc, currentLandNote)
+        tvLiveCoordinates.text = previewData.coordinates
+        tvLiveTimestamp.text = previewData.timestamp
+        tvLiveNote.text = previewData.note
+        if (latestGeoData == null) {
+            tvLiveCityTitle.text = previewData.cityTitle
+            tvLiveFullAddress.text = previewData.fullAddress
+        }
+
         val gp = GeoPoint(loc.latitude, loc.longitude)
-        osmMapView.controller.setCenter(gp); locationMarker?.position = gp; osmMapView.invalidate()
-        lifecycleScope.launch {
-            val data = GeoLocationHelper.buildGeoData(this@MainActivity, loc, currentLandNote)
-            latestGeoData = data; tvLiveCityTitle.text = data.cityTitle; tvLiveFullAddress.text = data.fullAddress
-            tvLiveCoordinates.text = data.coordinates; tvLiveTimestamp.text = data.timestamp; tvLiveNote.text = data.note
+        locationMarker?.position = gp
+        val lastRenderedLocation = lastMapRenderedLocation
+        if (lastRenderedLocation == null || lastRenderedLocation.distanceTo(loc) >= MAP_UPDATE_DISTANCE_METERS) {
+            osmMapView.controller.setCenter(gp)
+            osmMapView.invalidate()
+            lastMapRenderedLocation = Location(loc)
+        }
+
+        pendingGeoLocation = Location(loc)
+        if (geoDataUpdateJob?.isActive == true) return
+
+        geoDataUpdateJob = lifecycleScope.launch {
+            while (isActive) {
+                val requestedLocation = pendingGeoLocation ?: break
+                pendingGeoLocation = null
+                val data = GeoLocationHelper.buildGeoData(
+                    this@MainActivity,
+                    requestedLocation,
+                    currentLandNote
+                )
+                val currentLocation = latestLocation
+                if (currentLocation != null &&
+                    currentLocation.distanceTo(requestedLocation) < GEO_DATA_STALE_DISTANCE_METERS
+                ) {
+                    latestGeoData = data
+                    tvLiveCityTitle.text = data.cityTitle
+                    tvLiveFullAddress.text = data.fullAddress
+                    tvLiveCoordinates.text = data.coordinates
+                    tvLiveTimestamp.text = data.timestamp
+                    tvLiveNote.text = data.note
+                }
+            }
         }
     }
 
@@ -405,21 +450,17 @@ class MainActivity : AppCompatActivity() {
         return bmp
     }
 
-    private val galleryCache = object : android.util.LruCache<String, Bitmap>(
-        ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt().coerceAtLeast(4096)
-    ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
-    }
-
-
     private fun refreshBottomLeftThumbnail() {
-        ivLastCapturedThumb.setImageBitmap(createDummyThumbnailBitmap())
-        lifecycleScope.launch {
-            val uris = galleryController.fetchSavedPhotos()
-            if (uris.isNotEmpty()) {
-                ivLastCapturedThumb.setImageURI(null)
-                ivLastCapturedThumb.setImageURI(uris.first())
+        thumbnailRefreshJob?.cancel()
+        ivLastCapturedThumb.setImageResource(android.R.drawable.ic_menu_gallery)
+        thumbnailRefreshJob = lifecycleScope.launch {
+            val uri = galleryController.fetchSavedPhotos().firstOrNull()
+            val targetSize = (56f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            val thumbnail = uri?.let {
+                galleryController.loadThumbnailBitmap(it, targetSize, targetSize)
             }
+            if (!isActive) return@launch
+            ivLastCapturedThumb.setImageBitmap(thumbnail ?: createDummyThumbnailBitmap())
         }
     }
 
@@ -554,7 +595,7 @@ private fun captureInstantPhoto() {
                                 if (it !== raw) raw.recycle()
                             }
                         }
-                        val data = latestGeoData ?: GeoLocationHelper.buildGeoData(
+                        val data = GeoLocationHelper.buildGeoData(
                             this@MainActivity, loc, currentLandNote
                         )
                         val savedUri = withContext(Dispatchers.IO) {
@@ -563,15 +604,7 @@ private fun captureInstantPhoto() {
                             )
                         }
                         
-                        if (savedUri != null) {
-                            val thumb: Bitmap? = withContext(Dispatchers.IO) {
-                            galleryController.decodeSampledBitmap(savedUri, 240, 240)
-                            }
-                            if (thumb != null) {
-                                ivLastCapturedThumb.setImageBitmap(thumb)
-                            }
-                            Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show()
-                        }
+                        if (savedUri != null) Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show()
                         refreshBottomLeftThumbnail()
                     } catch (e: Exception) {
                         android.util.Log.e("GeoCam", "captureInstantPhoto failed", e)

@@ -12,6 +12,31 @@ profiling on representative phones before and after implementation.
 The current component design is documented in
 [`architecture.md`](architecture.md).
 
+## Implementation status
+
+The accompanying implementation change applies the first low-risk
+optimizations identified below:
+
+- Extracts page and thumbnail decoding into `GalleryImageLoader`, limits
+  decode concurrency to two with a separate visible-image lane,
+  deduplicates same-key in-flight requests, cancels obsolete neighbor
+  prefetch in favor of one page in the swipe direction, retains a bounded
+  cache across gallery openings, and checks a
+  recycled view's URI before displaying a result.
+- Removes the gallery's `setImageURI` fallback and uses explicit loading and
+  error visuals. The camera-screen thumbnail uses `ContentResolver.loadThumbnail`
+  on Android 10+ and sampled decoding on older versions.
+- Coalesces location-overlay updates to the latest pending location, avoids
+  map recenter/redraw work for movement under five metres, renders
+  coordinates/time/note without waiting for reverse geocoding, and serializes
+  address requests with distance and retry throttling.
+
+These are implementation changes, not proof of smoother frame times. Device
+profiling, agreed performance budgets, and comparison against a baseline
+remain necessary. A full ViewModel migration, adoption of an image-loader
+dependency, and moving map snapshot work are intentionally deferred until
+profiling identifies a benefit and the behavior can be validated.
+
 ## Current implementation and likely sources of jank
 
 ### Gallery image loading
@@ -24,24 +49,14 @@ successful decode merely because the page view is temporarily detached.
 
 Remaining risks visible in the implementation:
 
-1. **The visible-page load and neighbor prefetch are not coordinated.** Both
-   paths check the bitmap cache and then decode. If they request the same URI
-   before either finishes, the same image can be decoded more than once.
-2. **Prefetch work is not tracked or prioritized.** Neighbor decodes are
-   launched independently on `Dispatchers.IO`; a fast swipe can leave
-   unnecessary work running while the newly visible page waits for I/O and
-   memory bandwidth.
-3. **The decode fallback uses `ImageView.setImageURI`.** This fallback is
-   reached on the main coroutine dispatcher after a failed sampled decode.
-   Image loading should stay on an explicit background path, with an explicit
-   error/placeholder state rather than a potentially expensive UI-thread
-   fallback.
-4. **The bitmap cache is discarded when the gallery closes.** Reopening the
-   gallery therefore has to decode the current image again. This is a
-   memory-versus-reopen-latency tradeoff, not automatically a bug.
-5. **The loader is custom and embedded in the adapter.** Request identity,
-   in-flight deduplication, bounded prefetch, cancellation, stale-result
-   protection, and load-state presentation are spread across view callbacks.
+1. **The image loader remains custom.** Its request/cache policy is now
+   isolated, but it should be compared with a mature Android image loader
+   before expanding custom behavior.
+2. **The decode cache limit and two-worker cap are unbenchmarked.** Tune them
+   using memory and page-readiness data across target devices.
+3. **Decode failure visibility is basic.** The error icon makes failures
+   distinguishable from loading, but user-facing retry and error detail are
+   not implemented.
 
 These are plausible causes of intermittent black pages or sluggish swipes,
 but source inspection alone cannot establish which one dominates. Device
@@ -50,17 +65,10 @@ affect the result.
 
 ### Other screen work
 
-- The fused-location request targets an update every 800 ms. Each accepted
-  update recenters and invalidates the map and launches
-  `GeoLocationHelper.buildGeoData`. The helper caches a successful address
-  within 10 metres, but calls arriving while a geocoder request is still in
-  flight are not coalesced. Repeated map redraws and overlapping address
-  requests are worth measuring and can consume resources while the camera
-  preview is active.
-- `refreshBottomLeftThumbnail()` queries MediaStore asynchronously but loads
-  the thumbnail with `ImageView.setImageURI`. Prefer a sized thumbnail API or
-  a background image loader so the small thumbnail does not require an
-  uncontrolled full-image decode.
+- The fused-location request still targets an update every 800 ms. Overlay
+  requests are now coalesced, map recenter/redraw is distance-gated, and
+  reverse geocoding is serialized/throttled. The chosen thresholds still need
+  validation against expected location accuracy and product behavior.
 - `captureMapViewBitmap()` draws the map view into a new bitmap when capture
   starts. This is synchronous UI work and may cause a capture-time frame
   hitch on slower devices.
@@ -104,9 +112,8 @@ only on a successful build or a code change.
 - Give each request a stable key (photo URI plus requested dimensions/config)
   and share in-flight work so the selected page and neighbor prefetch cannot
   decode the same image concurrently.
-- Prioritize the visible page, bound neighbor prefetch to the immediate
-  neighbors, and cancel or deprioritize work that is no longer near the
-  current page.
+- Prioritize the visible page, prefetch only the adjacent page in the swipe
+  direction, and cancel work that is no longer near the current page.
 - Bind results only when the holder still represents the requested URI.
   Keep cancellation on recycle, and use URI-based stable item IDs so list
   updates and deletes do not unnecessarily rebind unrelated pages.

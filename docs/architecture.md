@@ -23,7 +23,8 @@ flowchart LR
     MainActivity --> PhotoStamper
     PhotoStamper --> MediaStore
     MainActivity --> SwipeableGalleryController
-    SwipeableGalleryController --> MediaStore
+    SwipeableGalleryController --> GalleryImageLoader
+    GalleryImageLoader --> MediaStore
     SwipeableGalleryController --> AndroidActions["Android share / print"]
 ```
 
@@ -34,7 +35,8 @@ flowchart LR
 | `MainActivity` | Owns the screen and coordinates permissions, camera lifecycle, location updates, map, capture, and gallery callbacks. |
 | `GeoLocationHelper` | Checks whether a location is mock, reverse-geocodes coordinates where available, and builds the location text used on a photo. |
 | `PhotoStamper` | Composes the captured image with the map snapshot and location card, embeds GPS EXIF metadata, and saves the JPEG. |
-| `SwipeableGalleryController` | Queries saved photos, displays them in a horizontal pager, handles photo actions, and manages thumbnail decoding/cache. |
+| `SwipeableGalleryController` | Queries saved photos, displays them in a horizontal pager, handles photo actions, and coordinates page loading. |
+| `GalleryImageLoader` | Decodes and caches gallery images off the main thread, deduplicates in-flight requests, bounds concurrent decoding, and manages nearby-page prefetch. |
 | Android / external services | CameraX supplies camera frames; Google Play Services supplies fused location; Geocoder supplies addresses; MediaStore stores photos; osmdroid displays map tiles. |
 
 ### Capture and storage flow
@@ -58,10 +60,12 @@ flowchart LR
 The thumbnail opens `SwipeableGalleryController`. It queries MediaStore for
 non-empty GeoCam-folder images, newest first, then displays each URI as a
 full-screen page. Camera and location updates are stopped while the overlay is
-open and restarted when it closes. The pager decodes images off the main
-thread, caches bitmaps, and prefetches adjacent pages. The current gallery fix
-keeps a successful decode even if RecyclerView has not attached that page's
-view yet.
+open and restarted when it closes. `GalleryImageLoader` decodes images off the
+main thread with at most two decode operations in parallel, shares in-flight
+requests with the same URI and target size, caches results, and cancels
+obsolete neighbor prefetch. A page displays a loading background or an error
+icon instead of falling back to `ImageView.setImageURI`. Successful decodes
+are cached even if RecyclerView has not attached the page's view yet.
 
 ## 2. Low-Level Design (LLD)
 
@@ -77,6 +81,9 @@ view yet.
   interval; uses location accuracy to enable or disable capture.
 - Controls camera gestures: pinch to zoom and a left-edge vertical drag to
   adjust exposure.
+- Coalesces location-overlay data updates to the latest pending location,
+  renders coordinate/time/note changes immediately, and only
+  recenters/redraws the map after meaningful movement.
 - Supplies callbacks to the gallery controller for pausing/resuming the
   camera and location, refreshing the thumbnail, and delegating photo actions.
 - Releases gallery decode jobs and bitmap cache in `onDestroy`.
@@ -90,8 +97,9 @@ is drawn into each captured photo.
 `GeoLocationHelper.buildGeoData(context, location, landNote)` returns
 `GeoStampData` containing the city title, address/Plus Code, formatted
 coordinates, timestamp, and note. It uses Android `Geocoder` when available,
-reuses the last address when the location has moved less than 10 metres, and
-falls back to a general location label if reverse geocoding is unavailable.
+serializes reverse-geocode requests, refreshes the address after 25 metres of
+movement, and retries unavailable results after 30 seconds. It falls back to a
+general location label if reverse geocoding is unavailable.
 `isLocationMocked(location)` uses the platform mock-location API appropriate
 to the Android version.
 
@@ -108,7 +116,7 @@ to the Android version.
 4. Returns the MediaStore `Uri` on success, or `null` if it cannot create/save
    the image.
 
-### `SwipeableGalleryController`
+### `SwipeableGalleryController` and `GalleryImageLoader`
 
 - **Photo query:** `fetchSavedPhotos()` runs on `Dispatchers.IO`. On Android
   10+, it selects completed, non-empty images whose relative path or bucket
@@ -117,13 +125,22 @@ to the Android version.
 - **Pager:** `open()` creates a horizontal `RecyclerView` with a
   `PagerSnapHelper`. Its adapter position is the selected photo index; when
   scrolling settles, the index and `current / total` counter are updated.
-- **Image loading:** `decodeSampledBitmap()` reads image bounds and decodes a
-  downsampled bitmap on an IO dispatcher. A size-bounded `LruCache` stores
-  decoded bitmaps, and adjacent photos are prefetched.
-- **View recycling:** Each `ImageView` has an associated decode `Job`.
-  Rebinding/recycling cancels its old job. A completed decode is no longer
-  discarded just because the view is temporarily detached; this avoids a
-  blank page when binding/attachment order races with background decoding.
+- **Image loading:** `GalleryImageLoader` reads image bounds and decodes a
+  downsampled bitmap on a bounded IO dispatcher. Its size-bounded cache is
+  keyed by URI and target dimensions; simultaneous requests for the same key
+  share a single decode. Android 10+ thumbnails use
+  `ContentResolver.loadThumbnail`; older versions use sampled bitmap decoding.
+- **Prefetch:** Only the adjacent page in the last swipe direction is
+  prefetched. Prefetch jobs are tracked and obsolete jobs are cancelled as
+  the selected page changes. A separate visible-image lane keeps prefetch
+  from occupying all decode capacity.
+- **View recycling:** Each `ImageView` has an associated decode `Job` and a
+  URI tag. Rebinding/recycling cancels its old job, and a result is rendered
+  only if the view still represents that URI. A completed decode is cached
+  even if the page view is temporarily detached.
+- **Load states:** The page shows a loading background while decoding and an
+  error icon if decoding fails; it does not fall back to a synchronous
+  `ImageView.setImageURI` load.
 - **Actions:** Share uses `ACTION_SEND` with JPEG MIME type and temporary URI
   read permission. Delete confirms before removing the MediaStore item,
   clearing its cache entry, and refreshing the thumbnail. Properties, print,
@@ -139,9 +156,10 @@ to the Android version.
   maintained.
 - **Location state:** Latest location and derived display data are held in
   `MainActivity`; address reuse is held in `GeoLocationHelper`.
-- **Bitmap state:** Gallery bitmaps and per-view decode jobs are owned by
-  `SwipeableGalleryController` and released when the gallery closes or the
-  controller is destroyed.
+- **Bitmap state:** Gallery bitmaps and request/prefetch jobs are owned by
+  `GalleryImageLoader`; active work is cancelled when the gallery closes and
+  cache/jobs are released when the controller is destroyed. The bounded cache
+  is retained between gallery openings for faster revisits.
 - **Permissions:** Camera and location are requested at runtime. Image
   collection permissions are declared in the manifest for supported Android
   versions; MediaStore access is used for saved images.

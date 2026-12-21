@@ -5,7 +5,6 @@ import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -47,12 +46,7 @@ class SwipeableGalleryController(
     private val onPrintPhoto: (Uri) -> Unit,
     private val onRenamePhoto: (Uri) -> Unit
 ) {
-    private val galleryCache = object : LruCache<String, Bitmap>(
-        ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt().coerceAtLeast(4096)
-    ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
-    }
-
+    private val imageLoader = GalleryImageLoader(activity, tag)
     private val decodeJobs = WeakHashMap<ImageView, Job>()
     private var activeOverlay: View? = null
 
@@ -135,6 +129,7 @@ class SwipeableGalleryController(
             val fallbackH = displayMetrics.heightPixels.coerceAtLeast(1280)
 
             var currentIndex = 0
+            var prefetchDirection = 1
             var isClosing = false
             val decorView = activity.window.decorView as ViewGroup
 
@@ -153,6 +148,7 @@ class SwipeableGalleryController(
                 isClosing = true
                 activeOverlay = null
                 cancelAllDecodeJobs()
+                imageLoader.cancelPending()
                 root.animate()
                     .alpha(0f)
                     .scaleX(0.96f)
@@ -160,7 +156,6 @@ class SwipeableGalleryController(
                     .setDuration(150)
                     .withEndAction {
                         decorView.removeView(root)
-                        galleryCache.evictAll()
                         onStartCamera()
                         if (ContextCompat.checkSelfPermission(
                                 activity,
@@ -179,6 +174,10 @@ class SwipeableGalleryController(
                 setHasFixedSize(true)
                 setItemViewCacheSize(3)
                 adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                    init {
+                        setHasStableIds(true)
+                    }
+
                     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                         val imageView = ImageView(parent.context).apply {
                             layoutParams = RecyclerView.LayoutParams(
@@ -193,6 +192,11 @@ class SwipeableGalleryController(
 
                     override fun getItemCount(): Int = uris.size
 
+                    override fun getItemId(position: Int): Long {
+                        val uri = uris[position]
+                        return uri.lastPathSegment?.toLongOrNull() ?: uri.hashCode().toLong()
+                    }
+
                     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
                         if (pos !in uris.indices) return
                         val imageView = holder.itemView as ImageView
@@ -200,30 +204,21 @@ class SwipeableGalleryController(
                         val cacheKey = uri.toString()
 
                         decodeJobs.remove(imageView)?.cancel()
-
-                        galleryCache.get(cacheKey)?.let { cached ->
-                            if (!cached.isRecycled) {
-                                imageView.setImageBitmap(cached)
-                                prefetchNeighbors(pos, uris, fallbackW, fallbackH)
-                                return
-                            }
-                        }
-
+                        imageView.tag = cacheKey
+                        imageView.setBackgroundColor(Color.parseColor("#1E293B"))
                         imageView.setImageDrawable(null)
+                        if (pos != currentIndex) return
+
                         val reqW = imageView.width.takeIf { it > 0 } ?: fallbackW
                         val reqH = imageView.height.takeIf { it > 0 } ?: fallbackH
 
                         val job = activity.lifecycleScope.launch {
-                            val decoded = withContext(Dispatchers.IO) {
-                                decodeSampledBitmap(uri, reqW, reqH)
-                            }
-                            if (!isActive) return@launch
+                            val decoded = imageLoader.load(uri, reqW, reqH)
+                            if (!isActive || imageView.tag != cacheKey) return@launch
                             if (decoded != null && !decoded.isRecycled) {
-                                galleryCache.put(cacheKey, decoded)
                                 imageView.setImageBitmap(decoded)
-                                prefetchNeighbors(pos, uris, reqW, reqH)
                             } else {
-                                imageView.setImageURI(uri)
+                                imageView.setImageResource(android.R.drawable.ic_menu_report_image)
                             }
                         }
                         decodeJobs[imageView] = job
@@ -232,6 +227,7 @@ class SwipeableGalleryController(
                     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
                         val imageView = holder.itemView as ImageView
                         decodeJobs.remove(imageView)?.cancel()
+                        imageView.tag = null
                         imageView.setImageDrawable(null)
                     }
                 }
@@ -242,6 +238,11 @@ class SwipeableGalleryController(
                 recycler,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             )
+            recycler.post {
+                val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
+                val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
+                prefetchAdjacent(0, prefetchDirection, uris, reqW, reqH)
+            }
 
             val topHeader = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -281,6 +282,10 @@ class SwipeableGalleryController(
             root.addView(topHeader, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
             recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                    if (dx != 0) prefetchDirection = if (dx > 0) 1 else -1
+                }
+
                 override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                         val snapView = snapHelper.findSnapView(lm) ?: return
@@ -288,7 +293,10 @@ class SwipeableGalleryController(
                         if (pos in uris.indices) {
                             currentIndex = pos
                             counterTv.text = "${pos + 1} / ${uris.size}"
-                            prefetchNeighbors(pos, uris, fallbackW, fallbackH)
+                            recycler.adapter?.notifyItemChanged(pos)
+                            val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
+                            val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
+                            prefetchAdjacent(pos, prefetchDirection, uris, reqW, reqH)
                         }
                     }
                 }
@@ -322,7 +330,7 @@ class SwipeableGalleryController(
                                     try {
                                         val removedIndex = currentIndex
                                         val removedUri = uris.removeAt(removedIndex)
-                                        galleryCache.remove(removedUri.toString())
+                                        imageLoader.invalidate(removedUri)
                                         activity.contentResolver.delete(removedUri, null, null)
                                         onRefreshThumbnail()
                                         if (uris.isEmpty()) {
@@ -359,7 +367,7 @@ class SwipeableGalleryController(
 
     fun release() {
         cancelAllDecodeJobs()
-        galleryCache.evictAll()
+        imageLoader.release()
         activeOverlay = null
     }
 
@@ -368,58 +376,17 @@ class SwipeableGalleryController(
         decodeJobs.clear()
     }
 
-    private fun prefetchNeighbors(centerPos: Int, uris: List<Uri>, reqW: Int, reqH: Int) {
-        val targets = listOf(centerPos - 1, centerPos + 1).filter { it in uris.indices }
-        for (idx in targets) {
-            val uri = uris[idx]
-            val key = uri.toString()
-            if (galleryCache.get(key) != null) continue
-            activity.lifecycleScope.launch(Dispatchers.IO) {
-                val bmp = decodeSampledBitmap(uri, reqW, reqH)
-                if (bmp != null && !bmp.isRecycled && galleryCache.get(key) == null) {
-                    galleryCache.put(key, bmp)
-                }
-            }
-        }
+    private fun prefetchAdjacent(
+        centerPos: Int,
+        direction: Int,
+        uris: List<Uri>,
+        reqW: Int,
+        reqH: Int
+    ) {
+        val targets = listOf(centerPos + direction).filter { it in uris.indices }
+        imageLoader.prefetch(uris, targets, reqW, reqH)
     }
 
-    fun decodeSampledBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? {
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            activity.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return null
-
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(bounds, reqWidth, reqHeight)
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            activity.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, options)
-            } ?: activity.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, options)
-            }
-        } catch (e: OutOfMemoryError) {
-            Log.e(tag, "OOM decoding gallery uri: $uri", e)
-            null
-        } catch (e: Exception) {
-            Log.e(tag, "Exception decoding gallery uri: $uri", e)
-            null
-        }
-    }
-
-    private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
-        val (height, width) = options.outHeight to options.outWidth
-        var inSampleSize = 1
-        if (height > reqHeight || width > reqWidth) {
-            val halfHeight = height / 2
-            val halfWidth = width / 2
-            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize
-    }
+    suspend fun loadThumbnailBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? =
+        imageLoader.loadThumbnail(uri, reqWidth, reqHeight)
 }
