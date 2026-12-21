@@ -69,7 +69,6 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "GeoCam"
         private const val MAP_UPDATE_DISTANCE_METERS = 5f
         private const val GEO_DATA_STALE_DISTANCE_METERS = 10f
-        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 40L
         private const val MAP_CAPTURE_MIN_TILE_WAIT_MS = 500L
         private const val MAP_CAPTURE_MAX_TILE_WAIT_MS = 2_000L
         private const val MAP_CAPTURE_TILE_QUIET_PERIOD_MS = 350L
@@ -350,42 +349,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installMapAutoRecenter() {
-        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        var downX = 0f
-        var downY = 0f
-        var wasDragged = false
-
         osmMapView.setOnTouchListener { mapView, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    wasDragged = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    if (dx * dx + dy * dy >= touchSlop * touchSlop) {
-                        wasDragged = true
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (wasDragged) {
-                        mapView.postDelayed({
-                            if (!isFinishing && !isDestroyed) {
-                                recenterMapToLatestLocation()
-                            }
-                        }, MAP_RECENTER_AFTER_PAN_DELAY_MS)
-                    }
-                    wasDragged = false
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    if (wasDragged) {
-                        mapView.postDelayed({
-                            if (!isFinishing && !isDestroyed) recenterMapToLatestLocation()
-                        }, MAP_RECENTER_AFTER_PAN_DELAY_MS)
-                    }
-                    wasDragged = false
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
+                mapView.post {
+                    if (!isFinishing && !isDestroyed) recenterMapToLatestLocation()
                 }
             }
             false

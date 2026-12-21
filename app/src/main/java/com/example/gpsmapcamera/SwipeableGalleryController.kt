@@ -283,6 +283,30 @@ class SwipeableGalleryController(
                 setPadding(12, 0, 12, 0)
             }
 
+            val btnZoomOut = TextView(activity).apply {
+                text = "−"
+                contentDescription = "Zoom out"
+                setTextColor(Color.WHITE)
+                textSize = 24f
+                gravity = Gravity.CENTER
+                setPadding(12, 8, 12, 8)
+                setOnClickListener {
+                    (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomOut()
+                }
+            }
+
+            val btnZoomIn = TextView(activity).apply {
+                text = "+"
+                contentDescription = "Zoom in"
+                setTextColor(Color.WHITE)
+                textSize = 24f
+                gravity = Gravity.CENTER
+                setPadding(12, 8, 12, 8)
+                setOnClickListener {
+                    (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomIn()
+                }
+            }
+
             val btnMenu = TextView(activity).apply {
                 text = "⋮"
                 setTextColor(Color.WHITE)
@@ -294,6 +318,8 @@ class SwipeableGalleryController(
             topHeader.addView(btnBack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(counterTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+            topHeader.addView(btnZoomOut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            topHeader.addView(btnZoomIn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(btnMenu, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(topHeader, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 

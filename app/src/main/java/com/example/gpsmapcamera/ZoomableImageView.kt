@@ -18,12 +18,7 @@ internal class ZoomableImageView(context: Context) : ImageView(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val nextScale = (currentScale * detector.scaleFactor).coerceIn(1f, 5f)
-                val factor = nextScale / currentScale
-                imageTransform.postScale(factor, factor, detector.focusX, detector.focusY)
-                currentScale = nextScale
-                constrainImage()
-                imageMatrix = imageTransform
+                scaleBy(detector.scaleFactor, detector.focusX, detector.focusY)
                 return true
             }
         }
@@ -36,6 +31,14 @@ internal class ZoomableImageView(context: Context) : ImageView(context) {
     fun resetZoom() {
         currentScale = 1f
         fitImageToView()
+    }
+
+    fun zoomIn() {
+        scaleBy(1.5f, width / 2f, height / 2f)
+    }
+
+    fun zoomOut() {
+        scaleBy(1f / 1.5f, width / 2f, height / 2f)
     }
 
     fun fitImageToView() {
@@ -104,6 +107,16 @@ internal class ZoomableImageView(context: Context) : ImageView(context) {
     override fun performClick(): Boolean {
         super.performClick()
         return true
+    }
+
+    private fun scaleBy(factor: Float, focusX: Float, focusY: Float) {
+        if (drawable == null || width <= 0 || height <= 0) return
+        val nextScale = (currentScale * factor).coerceIn(1f, 5f)
+        val appliedFactor = nextScale / currentScale
+        imageTransform.postScale(appliedFactor, appliedFactor, focusX, focusY)
+        currentScale = nextScale
+        constrainImage()
+        imageMatrix = imageTransform
     }
 
     private fun constrainImage() {
