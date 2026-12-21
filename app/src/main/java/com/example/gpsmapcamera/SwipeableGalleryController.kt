@@ -389,4 +389,5 @@ class SwipeableGalleryController(
 
     suspend fun loadThumbnailBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? =
         imageLoader.loadThumbnail(uri, reqWidth, reqHeight)
+            ?: imageLoader.load(uri, reqWidth, reqHeight)
 }

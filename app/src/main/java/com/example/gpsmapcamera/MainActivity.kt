@@ -450,17 +450,23 @@ class MainActivity : AppCompatActivity() {
         return bmp
     }
 
-    private fun refreshBottomLeftThumbnail() {
+    private fun refreshBottomLeftThumbnail(preferredUri: Uri? = null) {
         thumbnailRefreshJob?.cancel()
         ivLastCapturedThumb.setImageResource(android.R.drawable.ic_menu_gallery)
         thumbnailRefreshJob = lifecycleScope.launch {
-            val uri = galleryController.fetchSavedPhotos().firstOrNull()
-            val targetSize = (56f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
-            val thumbnail = uri?.let {
-                galleryController.loadThumbnailBitmap(it, targetSize, targetSize)
+            val uri = preferredUri ?: galleryController.fetchSavedPhotos().firstOrNull()
+            if (uri == null) {
+                if (isActive) ivLastCapturedThumb.setImageBitmap(createDummyThumbnailBitmap())
+                return@launch
             }
+            val targetSize = (56f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            val thumbnail = galleryController.loadThumbnailBitmap(uri, targetSize, targetSize)
             if (!isActive) return@launch
-            ivLastCapturedThumb.setImageBitmap(thumbnail ?: createDummyThumbnailBitmap())
+            if (thumbnail != null) {
+                ivLastCapturedThumb.setImageBitmap(thumbnail)
+            } else {
+                android.util.Log.e("GeoCam", "Unable to load thumbnail for saved photo: $uri")
+            }
         }
     }
 
@@ -604,8 +610,12 @@ private fun captureInstantPhoto() {
                             )
                         }
                         
-                        if (savedUri != null) Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show()
-                        refreshBottomLeftThumbnail()
+                        if (savedUri != null) {
+                            Toast.makeText(this@MainActivity, "Saved!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Photo could not be saved", Toast.LENGTH_SHORT).show()
+                        }
+                        refreshBottomLeftThumbnail(savedUri)
                     } catch (e: Exception) {
                         android.util.Log.e("GeoCam", "captureInstantPhoto failed", e)
                     } finally {

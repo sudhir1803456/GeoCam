@@ -7,6 +7,7 @@ import android.location.Location
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import java.io.*
 
@@ -89,14 +90,34 @@ ExifInterface(tempFile.absolutePath).apply { setGpsInfo(location); saveAttribute
 val values = ContentValues().apply {
     put(MediaStore.Images.Media.DISPLAY_NAME, "GEOCAM_${System.currentTimeMillis()}.jpg")
     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/GeoCam")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/GeoCam")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
 }
-val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+    ?: run {
+        tempFile.delete()
+        return null
+    }
 return try {
-    context.contentResolver.openOutputStream(uri)?.use { tempFile.inputStream().copyTo(it) }
-    tempFile.delete(); uri
-} catch (e: Exception) 
-    { tempFile.delete(); null }
+    val output = context.contentResolver.openOutputStream(uri)
+        ?: throw IOException("Unable to open output stream for $uri")
+    output.use { tempFile.inputStream().use { input -> input.copyTo(it) } }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val published = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+        if (context.contentResolver.update(uri, published, null, null) <= 0) {
+            throw IOException("Unable to publish saved photo $uri")
+        }
+    }
+    tempFile.delete()
+    uri
+} catch (e: Exception) {
+    Log.e("PhotoStamper", "Failed to save photo to MediaStore", e)
+    context.contentResolver.delete(uri, null, null)
+    tempFile.delete()
+    null
+}
 }
 private fun scaleToMaxWidth(bitmap: Bitmap, maxWidth: Int): Bitmap {
     if (bitmap.width <= maxWidth) return bitmap
