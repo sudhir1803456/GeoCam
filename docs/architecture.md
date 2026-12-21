@@ -83,7 +83,8 @@ are cached even if RecyclerView has not attached the page's view yet.
   adjust exposure.
 - Coalesces location-overlay data updates to the latest pending location,
   renders coordinate/time/note changes immediately, and only
-  recenters/redraws the map after meaningful movement.
+  recenters/redraws the map after meaningful movement. After a user drags the
+  satellite map, it recenters to the latest valid GPS fix when the drag ends.
 - Supplies callbacks to the gallery controller for pausing/resuming the
   camera and location, refreshing the thumbnail, and delegating photo actions.
 - Releases gallery decode jobs and bitmap cache in `onDestroy`.

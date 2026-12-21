@@ -67,6 +67,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "GeoCam"
         private const val MAP_UPDATE_DISTANCE_METERS = 5f
         private const val GEO_DATA_STALE_DISTANCE_METERS = 10f
+        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 120L
     }
 
     private lateinit var viewFinder: PreviewView
@@ -340,6 +341,47 @@ class MainActivity : AppCompatActivity() {
         osmMapView.controller.setZoom(18.0); osmMapView.controller.setCenter(GeoPoint(25.5941, 85.1376))
         locationMarker = Marker(osmMapView).apply { setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM); icon = createRedPinDrawable(); setOnMarkerClickListener { _, _ -> true } }
         osmMapView.overlays.add(locationMarker)
+        installMapAutoRecenter()
+    }
+
+    private fun installMapAutoRecenter() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var wasDragged = false
+
+        osmMapView.setOnTouchListener { mapView, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    wasDragged = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (dx * dx + dy * dy >= touchSlop * touchSlop) {
+                        wasDragged = true
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (wasDragged) {
+                        mapView.postDelayed({
+                            if (!isFinishing && !isDestroyed) {
+                                latestLocation?.let { loc ->
+                                    osmMapView.controller.setCenter(GeoPoint(loc.latitude, loc.longitude))
+                                    osmMapView.invalidate()
+                                    lastMapRenderedLocation = Location(loc)
+                                }
+                            }
+                        }, MAP_RECENTER_AFTER_PAN_DELAY_MS)
+                    }
+                    wasDragged = false
+                }
+                MotionEvent.ACTION_CANCEL -> wasDragged = false
+            }
+            false
+        }
     }
 
     private fun checkPermissions() {
