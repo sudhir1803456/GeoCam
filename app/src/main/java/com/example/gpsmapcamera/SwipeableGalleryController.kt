@@ -49,9 +49,16 @@ class SwipeableGalleryController(
     private val imageLoader = GalleryImageLoader(activity, tag)
     private val decodeJobs = WeakHashMap<ImageView, Job>()
     private var activeOverlay: View? = null
+    private var closeActiveGallery: (() -> Unit)? = null
 
     val isShowing: Boolean
         get() = activeOverlay != null
+
+    fun close(): Boolean {
+        val close = closeActiveGallery ?: return false
+        close()
+        return true
+    }
 
     suspend fun fetchSavedPhotos(): MutableList<Uri> = withContext(Dispatchers.IO) {
         val uris = mutableListOf<Uri>()
@@ -147,6 +154,7 @@ class SwipeableGalleryController(
                 if (isClosing) return@closeGallery
                 isClosing = true
                 activeOverlay = null
+                closeActiveGallery = null
                 cancelAllDecodeJobs()
                 imageLoader.cancelPending()
                 root.animate()
@@ -358,6 +366,7 @@ class SwipeableGalleryController(
             }
 
             activeOverlay = root
+            closeActiveGallery = closeGallery
             onStopCamera()
             onStopLocationUpdates()
             decorView.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -369,6 +378,7 @@ class SwipeableGalleryController(
         cancelAllDecodeJobs()
         imageLoader.release()
         activeOverlay = null
+        closeActiveGallery = null
     }
 
     private fun cancelAllDecodeJobs() {
