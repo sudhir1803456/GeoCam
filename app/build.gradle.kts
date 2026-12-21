@@ -2,6 +2,12 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val releaseKeystorePath = providers.environmentVariable("RELEASE_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull
+
 base {
     archivesName.set("GeoCam")
 }
@@ -19,10 +25,10 @@ android {
     }
     signingConfigs {
         create("release") {
-            storeFile = file("my-release-key.jks")
-            storePassword = "Sudhir6397@"
-            keyAlias = "my-key-alias"
-            keyPassword = "Sudhir6397@"
+            releaseKeystorePath?.let { storeFile = file(it) }
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
         }
     }
     buildTypes {
