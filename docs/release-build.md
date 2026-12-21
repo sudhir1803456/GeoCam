@@ -4,6 +4,10 @@ The workflow at `.github/workflows/release-apk.yml` manually builds the
 optimized, signed `release` variant and uploads the APK as a workflow artifact.
 It does not publish to Google Play or create a GitHub Release.
 
+For testing without a signing keystore, use the separate
+`.github/workflows/debug-apk.yml` workflow. It builds and uploads the debug APK
+and does not require the release signing secrets described below.
+
 ## Required signing setup
 
 The workflow requires the same Android signing keystore and credentials that
