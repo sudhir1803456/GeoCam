@@ -69,7 +69,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "GeoCam"
         private const val MAP_UPDATE_DISTANCE_METERS = 5f
         private const val GEO_DATA_STALE_DISTANCE_METERS = 10f
-        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 120L
+        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 40L
         private const val MAP_CAPTURE_MIN_TILE_WAIT_MS = 500L
         private const val MAP_CAPTURE_MAX_TILE_WAIT_MS = 2_000L
         private const val MAP_CAPTURE_TILE_QUIET_PERIOD_MS = 350L
@@ -342,6 +342,7 @@ class MainActivity : AppCompatActivity() {
         }
         osmMapView.tileProvider = MapTileProviderArray(tileSource, SimpleRegisterReceiver(this), arrayOf(downloader))
         osmMapView.setMultiTouchControls(false); osmMapView.setBuiltInZoomControls(false)
+        osmMapView.setFlingEnabled(false)
         osmMapView.controller.setZoom(18.0); osmMapView.controller.setCenter(GeoPoint(25.5941, 85.1376))
         locationMarker = Marker(osmMapView).apply { setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM); icon = createRedPinDrawable(); setOnMarkerClickListener { _, _ -> true } }
         osmMapView.overlays.add(locationMarker)
