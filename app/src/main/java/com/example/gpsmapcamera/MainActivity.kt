@@ -7,6 +7,16 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.os.Build
+import android.os.Environment
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import android.graphics.*
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
@@ -82,6 +92,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivLastCapturedThumb: ImageView
     private lateinit var btnCapture: ImageButton
 
+    private lateinit var tvCameraMode: TextView
+    private lateinit var tvVideoMode: TextView
+
     private lateinit var osmMapView: MapView
     private var locationMarker: Marker? = null
     private lateinit var tvLiveCityTitle: TextView
@@ -93,6 +106,10 @@ class MainActivity : AppCompatActivity() {
     private var camera: androidx.camera.core.Camera? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
+    private var isVideoMode = false
+    private var isRecordingVideo = false
     private var currentZoomRatio = 1.0f
     private var currentExposureIndex = 0
     private var isLeftEdgeDrag = false
@@ -124,6 +141,13 @@ class MainActivity : AppCompatActivity() {
         if (perms[Manifest.permission.CAMERA] == true && perms[Manifest.permission.ACCESS_FINE_LOCATION] == true) verifyGpsAndStart()
         else Toast.makeText(this, "Camera & Location permissions required.", Toast.LENGTH_LONG).show()
     }
+    private val videoPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        val allGranted = videoPermissionsRequired().all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allGranted && isVideoMode) startVideoRecording()
+        else Toast.makeText(this, "Microphone and storage permissions are required to record video.", Toast.LENGTH_LONG).show()
+    }
     private val btnFlashToggle by lazy { findViewById<Button>(R.id.btnFlashToggle) }
     private var isTorchOn = false
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -145,7 +169,9 @@ class MainActivity : AppCompatActivity() {
         btnMoreMenu = findViewById(R.id.btnMoreMenu)
         ivLastCapturedThumb = findViewById(R.id.ivLastCapturedThumb)
         btnCapture = findViewById(R.id.btnCapture)
-
+        tvCameraMode = findViewById(R.id.tvCameraMode)
+        tvVideoMode = findViewById(R.id.tvVideoMode)
+        updateCaptureModeUi()
         ivLastCapturedThumb.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) { outline.setOval(0, 0, view.width, view.height) }
         }
@@ -183,9 +209,69 @@ class MainActivity : AppCompatActivity() {
         ivLastCapturedThumb.setOnClickListener { view ->
             animateTap(view) { galleryController.open() }
         }    
-        btnCapture.setOnClickListener { captureInstantPhoto() }
+        tvCameraMode.setOnClickListener { setVideoMode(false) }
+        tvVideoMode.setOnClickListener { setVideoMode(true) }
+        btnCapture.setOnClickListener {
+            if (isVideoMode) {
+                if (isRecordingVideo) stopVideoRecording() else requestVideoRecording()
+            } else {
+                captureInstantPhoto()
+            }
+        }
     }
-
+    private fun setVideoMode(videoMode: Boolean) {
+        if (isRecordingVideo || isVideoMode == videoMode) return
+        isVideoMode = videoMode
+        updateCaptureModeUi()
+        if (cameraProvider != null) startCamera()
+    }
+    private fun updateCaptureModeUi() {
+        val offset = 48f * resources.displayMetrics.density
+        tvCameraMode.translationX = if (isVideoMode) -offset else 0f
+        tvVideoMode.translationX = if (isVideoMode) 0f else offset
+        tvCameraMode.setTextColor(if (isVideoMode) 0xFFB0BEC5.toInt() else 0xFFFFFFFF.toInt())
+        tvVideoMode.setTextColor(if (isVideoMode) 0xFFFFFFFF.toInt() else 0xFFB0BEC5.toInt())
+        tvCameraMode.isSelected = !isVideoMode
+        tvVideoMode.isSelected = isVideoMode
+        tvCameraMode.isEnabled = !isRecordingVideo
+        tvVideoMode.isEnabled = !isRecordingVideo
+        ivLastCapturedThumb.isEnabled = !isRecordingVideo
+        btnCapture.setImageResource(
+            when {
+                isRecordingVideo -> R.drawable.ic_video_stop
+                isVideoMode -> R.drawable.ic_video_record
+                else -> R.drawable.ic_shutter_lens
+            }
+        )
+        btnCapture.imageTintList = ColorStateList.valueOf(
+            if (isVideoMode) 0xFFFF3B30.toInt() else 0xFF111318.toInt()
+        )
+        btnCapture.contentDescription = when {
+            isRecordingVideo -> "Stop video recording"
+            isVideoMode -> "Start video recording"
+            else -> "Capture photo"
+        }
+        if (isRecordingVideo) {
+            btnCapture.isEnabled = true
+        }
+    }
+    private fun videoPermissionsRequired(): Array<String> {
+        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        return permissions.toTypedArray()
+    }
+    private fun requestVideoRecording() {
+        val missing = videoPermissionsRequired().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            startVideoRecording()
+        } else {
+            videoPermissionLauncher.launch(missing.toTypedArray())
+        }
+    }
     private fun initFlashButton() {
         btnFlashToggle.setOnClickListener {
         val cam = camera
@@ -402,6 +488,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopLocationUpdates() { locationCallback?.let { fusedLocationClient.removeLocationUpdates(it) }; locationCallback = null }
 
     private fun evaluateAccuracyAndUpdateUi(loc: Location) {
+        //if (isRecordingVideo) return
         val acc = loc.accuracy
         if (acc <= maxAllowedAccuracyMeters) { btnCapture.isEnabled = true; tvGpsStatus.text = "READY • ±${acc.toInt()}m"; tvGpsStatus.setTextColor(0xFF4CAF50.toInt()) }
         else { btnCapture.isEnabled = false; tvGpsStatus.text = "GPS ±${acc.toInt()}m (Need ${maxAllowedAccuracyMeters.toInt()}m)"; tvGpsStatus.setTextColor(0xFFFFEB3B.toInt()) }
@@ -608,16 +695,28 @@ private fun startCamera() {
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(viewFinder.surfaceProvider)
             }
-            imageCapture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setFlashMode(if (isTorchOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
-                .build()
+            val useCases = mutableListOf<UseCase>(preview)
+            if (isVideoMode) {
+                imageCapture = null
+                videoCapture = VideoCapture.withOutput(
+                    Recorder.Builder()
+                        .setQualitySelector(QualitySelector.from(Quality.HD))
+                        .build()
+                )
+                useCases.add(videoCapture!!)
+            } else {
+                videoCapture = null
+                imageCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setFlashMode(if (isTorchOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+                    .build()
+                useCases.add(imageCapture!!)
+            }
             provider.unbindAll()
             camera = provider.bindToLifecycle(
                 this,
                 CameraSelector.DEFAULT_BACK_CAMERA,
-                preview,
-                imageCapture
+                *useCases.toTypedArray()
             )
             val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
             btnFlashToggle.visibility = if (hasFlash) View.VISIBLE else View.GONE
@@ -629,6 +728,80 @@ private fun startCamera() {
         }
     }, ContextCompat.getMainExecutor(this))
 }
+private fun startVideoRecording() {
+    val location = latestLocation
+    if (location == null || location.accuracy > maxAllowedAccuracyMeters) {
+        Toast.makeText(this, "Wait for an accurate GPS location before recording.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val capture = videoCapture
+    if (capture == null) {
+        Toast.makeText(this, "Video camera is not ready.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "GeoCam_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/GeoCam")
+            }
+        }
+        val outputOptions = MediaStoreOutputOptions.Builder(
+            contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        ).setContentValues(values).build()
+        isRecordingVideo = true
+        updateCaptureModeUi()
+        val pendingRecording = capture.output
+            .prepareRecording(this, outputOptions)
+            .withAudioEnabled()
+        activeRecording = pendingRecording.start(ContextCompat.getMainExecutor(this)) { event ->
+            when (event) {
+                is VideoRecordEvent.Start -> {
+                    tvGpsStatus.text = "REC 00:00"
+                    tvGpsStatus.setTextColor(0xFFFF3B30.toInt())
+                }
+                is VideoRecordEvent.Status -> {
+                    val seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                    tvGpsStatus.text = String.format(Locale.US, "REC %02d:%02d", seconds / 60, seconds % 60)
+                    tvGpsStatus.setTextColor(0xFFFF3B30.toInt())
+                }
+                is VideoRecordEvent.Finalize -> {
+                    activeRecording = null
+                    isRecordingVideo = false
+                    updateCaptureModeUi()
+                    latestLocation?.let { evaluateAccuracyAndUpdateUi(it) } ?: run {
+                        btnCapture.isEnabled = false
+                        tvGpsStatus.text = "Searching GPS..."
+                        tvGpsStatus.setTextColor(0xFFFFEB3B.toInt())
+                    }
+                    if (event.hasError()) {
+                        Log.e(TAG, "Video recording failed with error ${event.error}")
+                        Toast.makeText(this, "Video could not be saved.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Video saved to Movies/GeoCam.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Unable to start video recording", e)
+        activeRecording = null
+        isRecordingVideo = false
+        updateCaptureModeUi()
+        latestLocation?.let { evaluateAccuracyAndUpdateUi(it) }
+        Toast.makeText(this, "Unable to start video recording.", Toast.LENGTH_LONG).show()
+    }
+}
+private fun stopVideoRecording() {
+    val recording = activeRecording ?: return
+    btnCapture.isEnabled = false
+    tvGpsStatus.text = "SAVING VIDEO..."
+    tvGpsStatus.setTextColor(0xFFFF3B30.toInt())
+    recording.stop()
+}
+
 private fun captureInstantPhoto() {
     val loc = latestLocation ?: return
     val capture = imageCapture ?: return
@@ -700,12 +873,15 @@ private fun captureInstantPhoto() {
     }
 
     override fun onResume() { super.onResume(); osmMapView.onResume(); if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startLiveLocationUpdates() }
-    override fun onPause() { super.onPause(); osmMapView.onPause(); stopLocationUpdates() }
-    override fun onDestroy() {
-    if (::galleryController.isInitialized) {
-        galleryController.release()
+    override fun onPause() { if (isRecordingVideo) stopVideoRecording(); super.onPause(); osmMapView.onPause(); stopLocationUpdates() }
+    override fun onDestroy() 
+    {
+        if (isRecordingVideo) stopVideoRecording()    
+        override fun onDestroy() {
+        if (::galleryController.isInitialized) {
+            galleryController.release()
+        }
+        super.onDestroy()
+        }
     }
-    super.onDestroy()
-}
-
 }
