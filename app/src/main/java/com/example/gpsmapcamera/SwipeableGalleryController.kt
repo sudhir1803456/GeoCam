@@ -217,7 +217,7 @@ class SwipeableGalleryController(
                             val decoded = withContext(Dispatchers.IO) {
                                 decodeSampledBitmap(uri, reqW, reqH)
                             }
-                            if (!isActive || !imageView.isAttachedToWindow) return@launch
+                            if (!isActive) return@launch
                             if (decoded != null && !decoded.isRecycled) {
                                 galleryCache.put(cacheKey, decoded)
                                 imageView.setImageBitmap(decoded)
