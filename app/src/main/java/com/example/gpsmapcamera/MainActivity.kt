@@ -15,6 +15,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import android.preference.PreferenceManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -40,6 +41,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.gms.location.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
@@ -67,7 +69,10 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "GeoCam"
         private const val MAP_UPDATE_DISTANCE_METERS = 5f
         private const val GEO_DATA_STALE_DISTANCE_METERS = 10f
-        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 120L
+        private const val MAP_RECENTER_AFTER_PAN_DELAY_MS = 40L
+        private const val MAP_CAPTURE_MIN_TILE_WAIT_MS = 500L
+        private const val MAP_CAPTURE_MAX_TILE_WAIT_MS = 2_000L
+        private const val MAP_CAPTURE_TILE_QUIET_PERIOD_MS = 350L
     }
 
     private lateinit var viewFinder: PreviewView
@@ -337,6 +342,7 @@ class MainActivity : AppCompatActivity() {
         }
         osmMapView.tileProvider = MapTileProviderArray(tileSource, SimpleRegisterReceiver(this), arrayOf(downloader))
         osmMapView.setMultiTouchControls(false); osmMapView.setBuiltInZoomControls(false)
+        osmMapView.setFlingEnabled(false)
         osmMapView.controller.setZoom(18.0); osmMapView.controller.setCenter(GeoPoint(25.5941, 85.1376))
         locationMarker = Marker(osmMapView).apply { setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM); icon = createRedPinDrawable(); setOnMarkerClickListener { _, _ -> true } }
         osmMapView.overlays.add(locationMarker)
@@ -482,6 +488,30 @@ class MainActivity : AppCompatActivity() {
         if (osmMapView.width <= 0 || osmMapView.height <= 0) null
         else Bitmap.createBitmap(osmMapView.width, osmMapView.height, Bitmap.Config.ARGB_8888).also { osmMapView.draw(Canvas(it)) }
     } catch (e: Exception) { null }
+
+    private suspend fun waitForSatelliteTiles() {
+        val startedAt = SystemClock.elapsedRealtime()
+        var lastTileChangeAt = startedAt
+        var lastTileCount = tilesLoaded
+
+        while (true) {
+            delay(100L)
+            val now = SystemClock.elapsedRealtime()
+            val currentTileCount = tilesLoaded
+            if (currentTileCount != lastTileCount) {
+                lastTileCount = currentTileCount
+                lastTileChangeAt = now
+            }
+
+            val elapsed = now - startedAt
+            if (elapsed >= MAP_CAPTURE_MAX_TILE_WAIT_MS ||
+                (elapsed >= MAP_CAPTURE_MIN_TILE_WAIT_MS &&
+                    now - lastTileChangeAt >= MAP_CAPTURE_TILE_QUIET_PERIOD_MS)
+            ) {
+                return
+            }
+        }
+    }
 
     private fun showLandDetailsDialog() {
         val input = EditText(this).apply { hint = "add any details to show on image"; setText(currentLandNote) }
@@ -637,7 +667,6 @@ private fun captureInstantPhoto() {
 
     btnCapture.isEnabled = false
     recenterMapToLatestLocation()
-    val mapSnapshot = captureMapViewBitmap()
 
     capture.takePicture(
         cameraExecutor,
@@ -645,6 +674,7 @@ private fun captureInstantPhoto() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 lifecycleScope.launch {
                     var rotated: Bitmap? = null
+                    var mapSnapshot: Bitmap? = null
                     try {
                         val rotation = image.imageInfo.rotationDegrees.toFloat()
                         rotated = withContext(Dispatchers.Default) {
@@ -657,6 +687,10 @@ private fun captureInstantPhoto() {
                         val data = GeoLocationHelper.buildGeoData(
                             this@MainActivity, loc, currentLandNote
                         )
+                        recenterMapToLatestLocation()
+                        waitForSatelliteTiles()
+                        osmMapView.invalidate()
+                        mapSnapshot = captureMapViewBitmap()
                         val savedUri = withContext(Dispatchers.IO) {
                             PhotoStamper.stampAndSaveForRegistry(
                                 this@MainActivity, rotated, mapSnapshot, data, loc, selectedSizeMode
@@ -681,7 +715,6 @@ private fun captureInstantPhoto() {
             }
 
             override fun onError(e: ImageCaptureException) {
-                mapSnapshot?.recycle()
                 runOnUiThread { btnCapture.isEnabled = true }
             }
         }
