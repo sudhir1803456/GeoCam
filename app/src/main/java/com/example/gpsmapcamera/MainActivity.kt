@@ -81,6 +81,8 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.widget.VideoView
+import android.widget.MediaController
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "GeoCam"
@@ -140,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingVideoWithAudio = false
     private var cachedVideoMapBitmap: Bitmap? = null
     private var lastVideoMapCaptureMs = 0L
+    private var latestCapturedMediaUri: Uri? = null
     private val requiredPermissions = arrayOf(
         Manifest.permission.CAMERA,
         Manifest.permission.ACCESS_FINE_LOCATION,
@@ -220,14 +223,17 @@ class MainActivity : AppCompatActivity() {
             }
             val textWidth = (maxCardWidth - textLeftLocal - horizontalPad).coerceAtLeast(80f).toInt()
 
+            val formattedNote = geo.note.trim().takeIf { it.isNotBlank() }?.let { noteText ->
+                val cleanNote = noteText.removePrefix("Note").removePrefix(":").trim()
+                "Note\u00A0: $cleanNote"
+            }
+
             val lines = listOfNotNull(
-                geo.cityTitle.takeIf { it.isNotBlank() },
-                geo.fullAddress.takeIf { it.isNotBlank() },
-                geo.coordinates.takeIf { it.isNotBlank() },
-                listOfNotNull(
-                    geo.timestamp.takeIf { it.isNotBlank() },
-                    geo.note.takeIf { it.isNotBlank() }
-                ).joinToString("  •  ").takeIf { it.isNotBlank() }
+                geo.cityTitle.trim().takeIf { it.isNotBlank() },
+                geo.fullAddress.trim().takeIf { it.isNotBlank() },
+                geo.coordinates.trim().takeIf { it.isNotBlank() },
+                geo.timestamp.trim().takeIf { it.isNotBlank() },
+                formattedNote
             )
 
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -427,7 +433,14 @@ class MainActivity : AppCompatActivity() {
         refreshBottomLeftThumbnail()
 
         ivLastCapturedThumb.setOnClickListener { view ->
-            animateTap(view) { galleryController.open() }
+            animateTap(view) { 
+                val uri = latestCapturedMediaUri
+                if (uri != null) {
+                    openMediaInPreview(uri)
+                } else {
+                    galleryController.open()
+                }
+            }
         }    
         tvCameraMode.setOnClickListener { setVideoMode(false) }
         tvVideoMode.setOnClickListener { setVideoMode(true) }
@@ -444,6 +457,20 @@ class MainActivity : AppCompatActivity() {
         isVideoMode = videoMode
         updateCaptureModeUi()
         if (cameraProvider != null) startCamera()
+    }
+    private fun isVideoUri(uri: Uri): Boolean {
+        val mime = contentResolver.getType(uri)
+        if (mime?.startsWith("video/") == true) return true
+        return uri.toString().lowercase(Locale.US).endsWith(".mp4")
+    }
+
+    private fun openMediaInPreview(uri: Uri) {
+        if (isVideoUri(uri)) {
+            showVideoPreviewDialog(uri)
+        } else {
+            // Existing photo viewer / galleryController.open() flow
+            galleryController.open()
+        }
     }
     private fun updateCaptureModeUi() {
         val offset = 48f * resources.displayMetrics.density
@@ -475,7 +502,43 @@ class MainActivity : AppCompatActivity() {
             btnCapture.isEnabled = true
         }
     }
+    private fun showVideoPreviewDialog(videoUri: Uri) {
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            setPadding(16, 16, 16, 16)
+        }
 
+        val videoView = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            setVideoURI(videoUri)
+            val controller = MediaController(this@MainActivity).apply {
+                setAnchorView(this@apply)
+            }
+            setMediaController(controller)
+            setOnPreparedListener { mp ->
+                mp.isLooping = false
+                start()
+            }
+        }
+
+        container.addView(videoView)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Recorded Video Preview")
+            .setView(container)
+            .setPositiveButton("Close") { d, _ -> d.dismiss() }
+            .create()
+
+        dialog.setOnDismissListener {
+            videoView.stopPlayback()
+        }
+
+        dialog.show()
+    }
     private fun requestVideoRecording() {
         if (isRecordingVideo) {
             stopVideoRecording()
@@ -836,6 +899,7 @@ class MainActivity : AppCompatActivity() {
             }
             val targetSize = (56f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
             val thumbnail = galleryController.loadThumbnailBitmap(uri, targetSize, targetSize)
+            latestCapturedMediaUri = uri
             if (!isActive) return@launch
             if (thumbnail != null) {
                 ivLastCapturedThumb.setImageBitmap(thumbnail)
