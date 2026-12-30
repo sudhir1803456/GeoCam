@@ -72,21 +72,31 @@ class MainActivity : AppCompatActivity() {
     private var currentLandNote: String = ""
     private var thumbnailRefreshJob: Job? = null
 
-    private val requiredPermissions = arrayOf(
-        Manifest.permission.CAMERA,
-        Manifest.permission.ACCESS_FINE_LOCATION,
-        Manifest.permission.ACCESS_COARSE_LOCATION
-    )
+    private val requiredPermissions: Array<String>
+        get() = buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }.toTypedArray()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
-            if (perms[Manifest.permission.CAMERA] == true &&
-                perms[Manifest.permission.ACCESS_FINE_LOCATION] == true
-            ) {
+            val cameraOk = perms[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val locationOk = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (cameraOk && locationOk) {
                 verifyGpsAndStart()
             } else {
                 Toast.makeText(this, "Camera & Location permissions required.", Toast.LENGTH_LONG).show()
             }
+            refreshBottomLeftThumbnail()
         }
 
     private val videoPermissionLauncher =
