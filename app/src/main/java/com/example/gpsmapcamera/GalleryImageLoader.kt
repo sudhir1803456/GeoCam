@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -34,7 +35,8 @@ internal class GalleryImageLoader(context: Context, private val tag: String = "G
         val thumbnail: Boolean
     )
 
-    private val resolver: ContentResolver = context.applicationContext.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val resolver: ContentResolver = appContext.contentResolver
     private val cache = object : LruCache<Request, Bitmap>(
         ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt().coerceAtLeast(4096)
     ) {
@@ -169,12 +171,16 @@ internal class GalleryImageLoader(context: Context, private val tag: String = "G
 
     private fun decode(request: Request): Bitmap? {
         return try {
-            if (request.thumbnail && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val isVideo = isVideoUri(request.uri)
+            if ((request.thumbnail || isVideo) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 return resolver.loadThumbnail(
                     request.uri,
                     Size(request.width, request.height),
                     null
                 )
+            }
+            if (isVideo) {
+                return decodeVideoFrame(request.uri)
             }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -200,6 +206,29 @@ internal class GalleryImageLoader(context: Context, private val tag: String = "G
         } catch (e: Exception) {
             Log.e(tag, "Exception decoding gallery uri: ${request.uri}", e)
             null
+        }
+    }
+
+    private fun isVideoUri(uri: Uri): Boolean {
+        val mime = resolver.getType(uri)
+        if (mime?.startsWith("video/") == true) return true
+        val path = uri.toString().lowercase()
+        return path.contains("/video/") || path.endsWith(".mp4")
+    }
+
+    private fun decodeVideoFrame(uri: Uri): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(appContext, uri)
+            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (e: Exception) {
+            Log.e(tag, "Failed to extract video frame for $uri", e)
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 

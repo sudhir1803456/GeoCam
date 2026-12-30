@@ -115,15 +115,17 @@ internal object GeoCamDialogs {
     }
 
     fun showPhotoPropertiesDialog(context: Context, uri: Uri) {
-        var displayName = "Unknown.jpg"
+        val isVideo = context.contentResolver.getType(uri)?.startsWith("video/") == true ||
+            uri.toString().lowercase(Locale.US).contains("/video/")
+        var displayName = if (isVideo) "Unknown.mp4" else "Unknown.jpg"
         var sizeKb = 0L
-        var relPath = "Pictures/GeoCam/"
+        var relPath = if (isVideo) "Movies/GeoCam/" else "Pictures/GeoCam/"
         context.contentResolver.query(
             uri,
             arrayOf(
                 OpenableColumns.DISPLAY_NAME,
                 OpenableColumns.SIZE,
-                MediaStore.Images.Media.RELATIVE_PATH
+                MediaStore.MediaColumns.RELATIVE_PATH
             ),
             null,
             null,
@@ -136,23 +138,25 @@ internal object GeoCamDialogs {
             }
         }
 
-        var gpsText = "Not embedded"
+        var gpsText = if (isVideo) "Embedded in video overlay" else "Not embedded"
         var mapLink = "Unavailable"
         var dimsText = "Unknown"
-        try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val exif = ExifInterface(stream)
-                exif.latLong?.let { ll ->
-                    val latStr = String.format(Locale.US, "%.6f", ll.first())
-                    val lonStr = String.format(Locale.US, "%.6f", ll.last())
-                    gpsText = "Lat $latStr°, Long $lonStr°"
-                    mapLink = "https://maps.google.com/?q=$latStr,$lonStr"
+        if (!isVideo) {
+            try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    exif.latLong?.let { ll ->
+                        val latStr = String.format(Locale.US, "%.6f", ll.first())
+                        val lonStr = String.format(Locale.US, "%.6f", ll.last())
+                        gpsText = "Lat $latStr°, Long $lonStr°"
+                        mapLink = "https://maps.google.com/?q=$latStr,$lonStr"
+                    }
+                    val w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                    val h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                    if (w != 0 && h != 0) dimsText = "$w x $h"
                 }
-                val w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
-                val h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
-                if (w != 0 && h != 0) dimsText = "$w x $h"
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
 
         val tv = TextView(context).apply {
@@ -196,6 +200,9 @@ internal object GeoCamDialogs {
     }
 
     fun showRenamePhotoDialog(context: Context, uri: Uri) {
+        val isVideo = context.contentResolver.getType(uri)?.startsWith("video/") == true ||
+            uri.toString().lowercase(Locale.US).contains("/video/")
+        val ext = if (isVideo) ".mp4" else ".jpg"
         var currentName = ""
         context.contentResolver.query(
             uri,
@@ -207,8 +214,14 @@ internal object GeoCamDialogs {
             if (c.moveToFirst()) currentName = c.getString(0) ?: ""
         }
         val input = EditText(context).apply {
-            setText(currentName.removeSuffix(".jpg").removeSuffix(".JPG"))
-            hint = "Enter new photo name"
+            setText(
+                currentName
+                    .removeSuffix(".jpg")
+                    .removeSuffix(".JPG")
+                    .removeSuffix(".mp4")
+                    .removeSuffix(".MP4")
+            )
+            hint = if (isVideo) "Enter new video name" else "Enter new photo name"
         }
         AlertDialog.Builder(context)
             .setTitle("Rename")
@@ -218,10 +231,10 @@ internal object GeoCamDialogs {
                 if (newName.isNotEmpty()) {
                     try {
                         val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, "$newName.jpg")
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, "$newName$ext")
                         }
                         context.contentResolver.update(uri, values, null, null)
-                        Toast.makeText(context, "Renamed to $newName.jpg", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Renamed to $newName$ext", Toast.LENGTH_SHORT).show()
                     } catch (_: Exception) {
                         Toast.makeText(context, "Rename failed", Toast.LENGTH_SHORT).show()
                     }
