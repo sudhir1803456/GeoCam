@@ -95,6 +95,9 @@ internal class CameraCaptureController(
     var isRecordingVideo: Boolean = false
         private set
 
+    var isFrontCamera: Boolean = false
+        private set
+
     var pendingVideoWithAudio: Boolean = false
 
     private val hideHudRunnable = Runnable { tvGestureHud.visibility = View.GONE }
@@ -104,6 +107,37 @@ internal class CameraCaptureController(
         isVideoMode = videoMode
         onModeUiChanged()
         if (cameraProvider != null) startCamera()
+    }
+
+    fun toggleCameraFacing() {
+        if (isRecordingVideo) return
+        val nextFront = !isFrontCamera
+        val targetSelector = if (nextFront) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val provider = cameraProvider
+        if (provider != null) {
+            val hasTarget = try {
+                provider.hasCamera(targetSelector)
+            } catch (_: Exception) {
+                false
+            }
+            if (!hasTarget) {
+                Toast.makeText(
+                    activity,
+                    if (nextFront) "Front camera unavailable" else "Back camera unavailable",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+        }
+        isFrontCamera = nextFront
+        currentZoomRatio = 1.0f
+        currentExposureIndex = 0
+        onModeUiChanged()
+        startCamera()
     }
 
     fun initFlashButton() {
@@ -216,6 +250,12 @@ internal class CameraCaptureController(
                     useCases.add(imageCapture!!)
                 }
 
+                val cameraSelector = if (isFrontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+
                 activeVideoOverlayEffect = null
                 provider.unbindAll()
                 camera = if (isVideoMode && videoCapture != null) {
@@ -226,11 +266,11 @@ internal class CameraCaptureController(
                         .addUseCase(videoCapture!!)
                         .addEffect(effect)
                         .build()
-                    provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                    provider.bindToLifecycle(activity, cameraSelector, group)
                 } else {
                     provider.bindToLifecycle(
                         activity,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        cameraSelector,
                         *useCases.toTypedArray()
                     )
                 }
