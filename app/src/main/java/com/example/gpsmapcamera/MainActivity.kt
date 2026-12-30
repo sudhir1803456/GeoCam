@@ -37,7 +37,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.osmdroid.views.MapView
-import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -72,7 +71,6 @@ class MainActivity : AppCompatActivity() {
     private var maxAllowedAccuracyMeters: Float = 10f
     private var currentLandNote: String = ""
     private var thumbnailRefreshJob: Job? = null
-    private var latestCapturedMediaUri: Uri? = null
 
     private val requiredPermissions = arrayOf(
         Manifest.permission.CAMERA,
@@ -226,12 +224,7 @@ class MainActivity : AppCompatActivity() {
 
         ivLastCapturedThumb.setOnClickListener { view ->
             animateTap(view) {
-                val uri = latestCapturedMediaUri
-                if (uri != null) {
-                    openMediaInPreview(uri)
-                } else {
-                    galleryController.open()
-                }
+                galleryController.open()
             }
         }
 
@@ -375,20 +368,6 @@ class MainActivity : AppCompatActivity() {
         return permissions.toTypedArray()
     }
 
-    private fun isVideoUri(uri: Uri): Boolean {
-        val mime = contentResolver.getType(uri)
-        if (mime?.startsWith("video/") == true) return true
-        return uri.toString().lowercase(Locale.US).endsWith(".mp4")
-    }
-
-    private fun openMediaInPreview(uri: Uri) {
-        if (isVideoUri(uri)) {
-            GeoCamDialogs.showVideoPreviewDialog(this, uri)
-        } else {
-            galleryController.open()
-        }
-    }
-
     private fun showThreeDotsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Add Details")
@@ -420,19 +399,18 @@ class MainActivity : AppCompatActivity() {
         thumbnailRefreshJob?.cancel()
         ivLastCapturedThumb.setImageResource(android.R.drawable.ic_menu_gallery)
         thumbnailRefreshJob = lifecycleScope.launch {
-            val uri = preferredUri ?: galleryController.fetchSavedPhotos().firstOrNull()
+            val uri = preferredUri ?: galleryController.fetchSavedMedia().firstOrNull()?.uri
             if (uri == null) {
                 if (isActive) ivLastCapturedThumb.setImageBitmap(createDummyThumbnailBitmap())
                 return@launch
             }
             val targetSize = (56f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
             val thumbnail = galleryController.loadThumbnailBitmap(uri, targetSize, targetSize)
-            latestCapturedMediaUri = uri
             if (!isActive) return@launch
             if (thumbnail != null) {
                 ivLastCapturedThumb.setImageBitmap(thumbnail)
             } else {
-                Log.e(TAG, "Unable to load thumbnail for saved photo: $uri")
+                Log.e(TAG, "Unable to load thumbnail for saved media: $uri")
             }
         }
     }

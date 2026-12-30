@@ -6,19 +6,22 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
-import android.util.LruCache
 import android.view.Gravity
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.PopupMenu
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -33,6 +36,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.WeakHashMap
 
+internal data class SavedMediaItem(
+    val uri: Uri,
+    val isVideo: Boolean,
+    val dateAddedSec: Long
+)
+
 class SwipeableGalleryController(
     private val activity: AppCompatActivity,
     private val tag: String = "GeoCam",
@@ -46,10 +55,16 @@ class SwipeableGalleryController(
     private val onPrintPhoto: (Uri) -> Unit,
     private val onRenamePhoto: (Uri) -> Unit
 ) {
+    companion object {
+        private const val VIEW_TYPE_IMAGE = 0
+        private const val VIEW_TYPE_VIDEO = 1
+    }
+
     private val imageLoader = GalleryImageLoader(activity, tag)
     private val decodeJobs = WeakHashMap<ImageView, Job>()
     private var activeOverlay: View? = null
     private var closeActiveGallery: (() -> Unit)? = null
+    private var activeVideoView: VideoView? = null
 
     val isShowing: Boolean
         get() = activeOverlay != null
@@ -60,29 +75,49 @@ class SwipeableGalleryController(
         return true
     }
 
-    suspend fun fetchSavedPhotos(): MutableList<Uri> = withContext(Dispatchers.IO) {
-        val uris = mutableListOf<Uri>()
+    internal suspend fun fetchSavedMedia(): MutableList<SavedMediaItem> = withContext(Dispatchers.IO) {
+        val items = mutableListOf<SavedMediaItem>()
+        items.addAll(queryMediaCollection(isVideo = false))
+        items.addAll(queryMediaCollection(isVideo = true))
+        items.sortByDescending { it.dateAddedSec }
+        items
+    }
+
+    suspend fun fetchSavedPhotos(): MutableList<Uri> =
+        fetchSavedMedia().map { it.uri }.toMutableList()
+
+    private fun queryMediaCollection(isVideo: Boolean): List<SavedMediaItem> {
+        val result = mutableListOf<SavedMediaItem>()
         try {
             val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                if (isVideo) {
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                }
             } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
 
             val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 arrayOf(
-                    MediaStore.Images.Media._ID,
-                    MediaStore.Images.Media.SIZE
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.SIZE
                 )
             } else {
-                arrayOf(MediaStore.Images.Media._ID)
+                arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DATE_ADDED
+                )
             }
 
             val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                "(${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?) " +
-                    "AND ${MediaStore.Images.Media.IS_PENDING} = 0"
+                "(${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?) " +
+                    "AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
             } else {
-                "${MediaStore.Images.Media.DATA} LIKE ?"
+                "${MediaStore.MediaColumns.DATA} LIKE ?"
             }
 
             val selectionArgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -91,7 +126,7 @@ class SwipeableGalleryController(
                 arrayOf("%GeoCam%")
             }
 
-            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
             activity.contentResolver.query(
                 collection,
@@ -100,32 +135,40 @@ class SwipeableGalleryController(
                 selectionArgs,
                 sortOrder
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                 val sizeCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                    cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                 } else {
                     -1
                 }
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     if (sizeCol >= 0 && cursor.getLong(sizeCol) <= 0L) continue
-                    uris.add(ContentUris.withAppendedId(collection, id))
+                    val dateAdded = cursor.getLong(dateCol)
+                    result.add(
+                        SavedMediaItem(
+                            uri = ContentUris.withAppendedId(collection, id),
+                            isVideo = isVideo,
+                            dateAddedSec = dateAdded
+                        )
+                    )
                 }
             }
         } catch (e: Exception) {
-            Log.e(tag, "fetchSavedPhotos failed", e)
+            Log.e(tag, "queryMediaCollection(isVideo=$isVideo) failed", e)
         }
-        uris
+        return result
     }
 
     fun open() {
         if (isShowing || activity.isFinishing || activity.isDestroyed) return
         activity.lifecycleScope.launch {
-            val uris = fetchSavedPhotos()
-            if (uris.isEmpty()) {
+            val items = fetchSavedMedia()
+            if (items.isEmpty()) {
                 AlertDialog.Builder(activity)
-                    .setTitle("No Captured Photos Yet")
-                    .setMessage("Your GeoCamera folder is empty. Tap the shutter button when GPS is READY to capture your first photo.")
+                    .setTitle("No Captured Media Yet")
+                    .setMessage("Your GeoCam folder is empty. Capture a photo or record a video when GPS is READY.")
                     .setPositiveButton("OK", null)
                     .show()
                 return@launch
@@ -153,6 +196,7 @@ class SwipeableGalleryController(
             val closeGallery: () -> Unit = closeGallery@{
                 if (isClosing) return@closeGallery
                 isClosing = true
+                stopActiveVideo()
                 activeOverlay = null
                 closeActiveGallery = null
                 cancelAllDecodeJobs()
@@ -186,30 +230,44 @@ class SwipeableGalleryController(
                         setHasStableIds(true)
                     }
 
+                    override fun getItemViewType(position: Int): Int =
+                        if (items[position].isVideo) VIEW_TYPE_VIDEO else VIEW_TYPE_IMAGE
+
                     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                        val imageView = ZoomableImageView(parent.context).apply {
-                            layoutParams = RecyclerView.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            setBackgroundColor(Color.BLACK)
+                        return if (viewType == VIEW_TYPE_VIDEO) {
+                            VideoPageViewHolder(createVideoPageContainer(parent))
+                        } else {
+                            val imageView = ZoomableImageView(parent.context).apply {
+                                layoutParams = RecyclerView.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setBackgroundColor(Color.BLACK)
+                            }
+                            object : RecyclerView.ViewHolder(imageView) {}
                         }
-                        return object : RecyclerView.ViewHolder(imageView) {}
                     }
 
-                    override fun getItemCount(): Int = uris.size
+                    override fun getItemCount(): Int = items.size
 
                     override fun getItemId(position: Int): Long {
-                        val uri = uris[position]
-                        return uri.lastPathSegment?.toLongOrNull() ?: uri.hashCode().toLong()
+                        val item = items[position]
+                        val id = item.uri.lastPathSegment?.toLongOrNull() ?: item.uri.hashCode().toLong()
+                        return if (item.isVideo) -id else id
                     }
 
                     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pos: Int) {
-                        if (pos !in uris.indices) return
-                        val imageView = holder.itemView as ZoomableImageView
-                        val uri = uris[pos]
+                        if (pos !in items.indices) return
+                        val item = items[pos]
+                        val uri = item.uri
                         val cacheKey = uri.toString()
 
+                        if (holder is VideoPageViewHolder) {
+                            bindVideoHolder(holder, uri, cacheKey, fallbackW, fallbackH)
+                            return
+                        }
+
+                        val imageView = holder.itemView as ZoomableImageView
                         if (imageView.tag == cacheKey &&
                             (imageView.drawable != null || decodeJobs[imageView]?.isActive == true)
                         ) {
@@ -241,6 +299,16 @@ class SwipeableGalleryController(
                     }
 
                     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+                        if (holder is VideoPageViewHolder) {
+                            decodeJobs.remove(holder.thumbnailView)?.cancel()
+                            holder.thumbnailView.tag = null
+                            holder.thumbnailView.setImageDrawable(null)
+                            holder.resetPlayback()
+                            if (activeVideoView === holder.videoView) {
+                                activeVideoView = null
+                            }
+                            return
+                        }
                         val imageView = holder.itemView as ZoomableImageView
                         decodeJobs.remove(imageView)?.cancel()
                         imageView.tag = null
@@ -258,7 +326,7 @@ class SwipeableGalleryController(
             recycler.post {
                 val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
                 val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
-                prefetchAdjacent(0, prefetchDirection, uris, reqW, reqH)
+                prefetchAdjacent(0, prefetchDirection, items, reqW, reqH)
             }
 
             val topHeader = LinearLayout(activity).apply {
@@ -278,7 +346,7 @@ class SwipeableGalleryController(
             }
 
             val counterTv = TextView(activity).apply {
-                text = "1 / ${uris.size}"
+                text = "1 / ${items.size}"
                 setTextColor(Color.WHITE)
                 textSize = 17f
                 setPadding(12, 0, 12, 0)
@@ -291,6 +359,7 @@ class SwipeableGalleryController(
                 textSize = 24f
                 gravity = Gravity.CENTER
                 setPadding(12, 8, 12, 8)
+                visibility = if (items.first().isVideo) View.GONE else View.VISIBLE
                 setOnClickListener {
                     (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomOut()
                 }
@@ -303,6 +372,7 @@ class SwipeableGalleryController(
                 textSize = 24f
                 gravity = Gravity.CENTER
                 setPadding(12, 8, 12, 8)
+                visibility = if (items.first().isVideo) View.GONE else View.VISIBLE
                 setOnClickListener {
                     (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomIn()
                 }
@@ -330,15 +400,22 @@ class SwipeableGalleryController(
                 }
 
                 override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                        stopActiveVideo()
+                    }
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                         val snapView = snapHelper.findSnapView(lm) ?: return
                         val pos = lm.getPosition(snapView)
-                        if (pos in uris.indices) {
+                        if (pos in items.indices) {
                             currentIndex = pos
-                            counterTv.text = "${pos + 1} / ${uris.size}"
+                            val currentItem = items[pos]
+                            counterTv.text = "${pos + 1} / ${items.size}"
+                            val zoomVisibility = if (currentItem.isVideo) View.GONE else View.VISIBLE
+                            btnZoomOut.visibility = zoomVisibility
+                            btnZoomIn.visibility = zoomVisibility
                             val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
                             val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
-                            prefetchAdjacent(pos, prefetchDirection, uris, reqW, reqH)
+                            prefetchAdjacent(pos, prefetchDirection, items, reqW, reqH)
                         }
                     }
                 }
@@ -346,45 +423,55 @@ class SwipeableGalleryController(
 
             btnMenu.setOnClickListener { anchor ->
                 onAnimateTap(anchor) {
-                    val uri = uris.getOrNull(currentIndex) ?: return@onAnimateTap
+                    val item = items.getOrNull(currentIndex) ?: return@onAnimateTap
+                    val uri = item.uri
                     val menu = PopupMenu(activity, anchor)
                     menu.menu.add(0, 1, 0, "Share")
                     menu.menu.add(0, 2, 1, "Delete")
                     menu.menu.add(0, 3, 2, "Properties")
-                    menu.menu.add(0, 4, 3, "Print")
+                    if (!item.isVideo) {
+                        menu.menu.add(0, 4, 3, "Print")
+                    }
                     menu.menu.add(0, 5, 4, "Rename")
-                    menu.setOnMenuItemClickListener { item:android.view.MenuItem ->
-                        when (item.itemId) {
+                    menu.setOnMenuItemClickListener { menuItem: MenuItem ->
+                        when (menuItem.itemId) {
                             1 -> activity.startActivity(
                                 Intent.createChooser(
                                     Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/jpeg"
+                                        type = if (item.isVideo) "video/mp4" else "image/jpeg"
                                         putExtra(Intent.EXTRA_STREAM, uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     },
-                                    "Share Property Photo"
+                                    if (item.isVideo) "Share GeoCam Video" else "Share Property Photo"
                                 )
                             )
                             2 -> AlertDialog.Builder(activity)
-                                .setTitle("Delete Photo?")
-                                .setMessage("Remove this photo from GeoCam?")
+                                .setTitle(if (item.isVideo) "Delete Video?" else "Delete Photo?")
+                                .setMessage(
+                                    if (item.isVideo) "Remove this video from GeoCam?"
+                                    else "Remove this photo from GeoCam?"
+                                )
                                 .setPositiveButton("Delete") { _, _ ->
                                     try {
+                                        stopActiveVideo()
                                         val removedIndex = currentIndex
-                                        val removedUri = uris.removeAt(removedIndex)
-                                        imageLoader.invalidate(removedUri)
-                                        activity.contentResolver.delete(removedUri, null, null)
+                                        val removedItem = items.removeAt(removedIndex)
+                                        imageLoader.invalidate(removedItem.uri)
+                                        activity.contentResolver.delete(removedItem.uri, null, null)
                                         onRefreshThumbnail()
-                                        if (uris.isEmpty()) {
+                                        if (items.isEmpty()) {
                                             closeGallery()
                                         } else {
                                             recycler.adapter?.notifyItemRemoved(removedIndex)
-                                            currentIndex = removedIndex.coerceAtMost(uris.size - 1)
-                                            recycler.adapter?.notifyItemRangeChanged(currentIndex, uris.size - currentIndex)
-                                            counterTv.text = "${currentIndex + 1} / ${uris.size}"
+                                            currentIndex = removedIndex.coerceAtMost(items.size - 1)
+                                            recycler.adapter?.notifyItemRangeChanged(currentIndex, items.size - currentIndex)
+                                            counterTv.text = "${currentIndex + 1} / ${items.size}"
+                                            val zoomVisibility = if (items[currentIndex].isVideo) View.GONE else View.VISIBLE
+                                            btnZoomOut.visibility = zoomVisibility
+                                            btnZoomIn.visibility = zoomVisibility
                                         }
                                     } catch (e: Exception) {
-                                        Log.e(tag, "Delete photo failed", e)
+                                        Log.e(tag, "Delete media failed", e)
                                     }
                                 }
                                 .setNegativeButton("Cancel", null)
@@ -409,10 +496,145 @@ class SwipeableGalleryController(
     }
 
     fun release() {
+        stopActiveVideo()
         cancelAllDecodeJobs()
         imageLoader.release()
         activeOverlay = null
         closeActiveGallery = null
+    }
+
+    private class VideoPageViewHolder(
+        val container: FrameLayout
+    ) : RecyclerView.ViewHolder(container) {
+        val thumbnailView: ImageView = container.getChildAt(0) as ImageView
+        val videoView: VideoView = container.getChildAt(1) as VideoView
+        val playButton: TextView = container.getChildAt(2) as TextView
+
+        fun resetPlayback() {
+            videoView.stopPlayback()
+            videoView.visibility = View.GONE
+            thumbnailView.visibility = View.VISIBLE
+            playButton.visibility = View.VISIBLE
+        }
+    }
+
+    private fun createVideoPageContainer(parent: ViewGroup): FrameLayout {
+        val ctx = parent.context
+        val container = FrameLayout(ctx).apply {
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val thumbView = ImageView(ctx).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.parseColor("#1E293B"))
+        }
+
+        val videoView = VideoView(ctx).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            visibility = View.GONE
+        }
+
+        val badgeSize = (72f * ctx.resources.displayMetrics.density).toInt()
+        val playButton = TextView(ctx).apply {
+            layoutParams = FrameLayout.LayoutParams(badgeSize, badgeSize, Gravity.CENTER)
+            text = "▶"
+            textSize = 28f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#B3000000"))
+                setStroke(3, Color.WHITE)
+            }
+            contentDescription = "Play video"
+        }
+
+        container.addView(thumbView)
+        container.addView(videoView)
+        container.addView(playButton)
+        return container
+    }
+
+    private fun bindVideoHolder(
+        holder: VideoPageViewHolder,
+        uri: Uri,
+        cacheKey: String,
+        fallbackW: Int,
+        fallbackH: Int
+    ) {
+        holder.resetPlayback()
+
+        val thumbView = holder.thumbnailView
+        if (thumbView.tag != cacheKey || thumbView.drawable == null) {
+            decodeJobs.remove(thumbView)?.cancel()
+            thumbView.tag = cacheKey
+            thumbView.setImageDrawable(null)
+
+            val reqW = thumbView.width.takeIf { it > 0 } ?: fallbackW
+            val reqH = thumbView.height.takeIf { it > 0 } ?: fallbackH
+            val job = activity.lifecycleScope.launch {
+                val decoded = imageLoader.loadThumbnail(uri, reqW, reqH)
+                    ?: imageLoader.load(uri, reqW, reqH)
+                if (isActive && thumbView.tag == cacheKey) {
+                    if (decoded != null && !decoded.isRecycled) {
+                        thumbView.setImageBitmap(decoded)
+                    } else {
+                        thumbView.setImageResource(android.R.drawable.ic_media_play)
+                    }
+                }
+            }
+            decodeJobs[thumbView] = job
+        }
+
+        val startPlayback = {
+            stopActiveVideo()
+            holder.thumbnailView.visibility = View.GONE
+            holder.playButton.visibility = View.GONE
+            holder.videoView.visibility = View.VISIBLE
+
+            val controller = MediaController(activity).apply {
+                setAnchorView(holder.videoView)
+            }
+            holder.videoView.setMediaController(controller)
+            holder.videoView.setVideoURI(uri)
+            holder.videoView.setOnPreparedListener { mp ->
+                mp.isLooping = false
+                holder.videoView.start()
+            }
+            holder.videoView.setOnCompletionListener {
+                holder.resetPlayback()
+                if (activeVideoView === holder.videoView) {
+                    activeVideoView = null
+                }
+            }
+            activeVideoView = holder.videoView
+        }
+
+        holder.playButton.setOnClickListener { startPlayback() }
+        holder.thumbnailView.setOnClickListener { startPlayback() }
+    }
+
+    private fun stopActiveVideo() {
+        activeVideoView?.let { vv ->
+            vv.stopPlayback()
+            vv.visibility = View.GONE
+            val parent = vv.parent as? FrameLayout
+            parent?.getChildAt(0)?.visibility = View.VISIBLE
+            parent?.getChildAt(2)?.visibility = View.VISIBLE
+        }
+        activeVideoView = null
     }
 
     private fun cancelAllDecodeJobs() {
@@ -423,12 +645,14 @@ class SwipeableGalleryController(
     private fun prefetchAdjacent(
         centerPos: Int,
         direction: Int,
-        uris: List<Uri>,
+        items: List<SavedMediaItem>,
         reqW: Int,
         reqH: Int
     ) {
-        val targets = listOf(centerPos + direction).filter { it in uris.indices }
-        imageLoader.prefetch(uris, targets, reqW, reqH)
+        val targetPos = centerPos + direction
+        if (targetPos !in items.indices) return
+        val imageUris = items.map { it.uri }
+        imageLoader.prefetch(imageUris, listOf(targetPos), reqW, reqH)
     }
 
     suspend fun loadThumbnailBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? =
