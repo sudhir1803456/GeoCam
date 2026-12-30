@@ -352,32 +352,6 @@ class SwipeableGalleryController(
                 setPadding(12, 0, 12, 0)
             }
 
-            val btnZoomOut = TextView(activity).apply {
-                text = "−"
-                contentDescription = "Zoom out"
-                setTextColor(Color.WHITE)
-                textSize = 24f
-                gravity = Gravity.CENTER
-                setPadding(12, 8, 12, 8)
-                visibility = if (items.first().isVideo) View.GONE else View.VISIBLE
-                setOnClickListener {
-                    (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomOut()
-                }
-            }
-
-            val btnZoomIn = TextView(activity).apply {
-                text = "+"
-                contentDescription = "Zoom in"
-                setTextColor(Color.WHITE)
-                textSize = 24f
-                gravity = Gravity.CENTER
-                setPadding(12, 8, 12, 8)
-                visibility = if (items.first().isVideo) View.GONE else View.VISIBLE
-                setOnClickListener {
-                    (snapHelper.findSnapView(lm) as? ZoomableImageView)?.zoomIn()
-                }
-            }
-
             val btnMenu = TextView(activity).apply {
                 text = "⋮"
                 setTextColor(Color.WHITE)
@@ -389,8 +363,6 @@ class SwipeableGalleryController(
             topHeader.addView(btnBack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(counterTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-            topHeader.addView(btnZoomOut, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            topHeader.addView(btnZoomIn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             topHeader.addView(btnMenu, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(topHeader, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
@@ -408,11 +380,7 @@ class SwipeableGalleryController(
                         val pos = lm.getPosition(snapView)
                         if (pos in items.indices) {
                             currentIndex = pos
-                            val currentItem = items[pos]
                             counterTv.text = "${pos + 1} / ${items.size}"
-                            val zoomVisibility = if (currentItem.isVideo) View.GONE else View.VISIBLE
-                            btnZoomOut.visibility = zoomVisibility
-                            btnZoomIn.visibility = zoomVisibility
                             val reqW = recycler.width.takeIf { it > 0 } ?: fallbackW
                             val reqH = recycler.height.takeIf { it > 0 } ?: fallbackH
                             prefetchAdjacent(pos, prefetchDirection, items, reqW, reqH)
@@ -466,9 +434,6 @@ class SwipeableGalleryController(
                                             currentIndex = removedIndex.coerceAtMost(items.size - 1)
                                             recycler.adapter?.notifyItemRangeChanged(currentIndex, items.size - currentIndex)
                                             counterTv.text = "${currentIndex + 1} / ${items.size}"
-                                            val zoomVisibility = if (items[currentIndex].isVideo) View.GONE else View.VISIBLE
-                                            btnZoomOut.visibility = zoomVisibility
-                                            btnZoomIn.visibility = zoomVisibility
                                         }
                                     } catch (e: Exception) {
                                         Log.e(tag, "Delete media failed", e)
