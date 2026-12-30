@@ -227,13 +227,14 @@ class SwipeableGalleryController(
 
                         val job = activity.lifecycleScope.launch {
                             val decoded = imageLoader.load(uri, reqW, reqH)
-                            if (!isActive || imageView.tag != cacheKey) return@launch
-                            if (decoded != null && !decoded.isRecycled) {
-                                imageView.setImageBitmap(decoded)
-                                imageView.fitImageToView()
-                            } else {
-                                imageView.setImageResource(android.R.drawable.ic_menu_report_image)
-                                imageView.fitImageToView()
+                            if (isActive && imageView.tag == cacheKey) {
+                                if (decoded != null && !decoded.isRecycled) {
+                                    imageView.setImageBitmap(decoded)
+                                    imageView.fitImageToView()
+                                } else {
+                                    imageView.setImageResource(android.R.drawable.ic_menu_report_image)
+                                    imageView.fitImageToView()
+                                }
                             }
                         }
                         decodeJobs[imageView] = job
