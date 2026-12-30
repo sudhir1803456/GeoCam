@@ -248,6 +248,21 @@
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
+
+        <ImageButton
+            android:id="@+id/btnSwitchCamera"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="36dp"
+            android:background="@drawable/bg_switch_camera_circle"
+            android:contentDescription="Switch to front camera"
+            android:elevation="6dp"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_camera_switch"
+            app:layout_constraintBottom_toBottomOf="@id/btnCapture"
+            app:layout_constraintStart_toEndOf="@id/btnCapture"
+            app:layout_constraintTop_toTopOf="@id/btnCapture" />
             <FrameLayout
             android:id="@+id/captureModeSelector"
             android:layout_width="180dp"

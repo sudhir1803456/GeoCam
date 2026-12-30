@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMoreMenu: Button
     private lateinit var ivLastCapturedThumb: ImageView
     private lateinit var btnCapture: ImageButton
+    private lateinit var btnSwitchCamera: ImageButton
     private lateinit var tvCameraMode: TextView
     private lateinit var tvVideoMode: TextView
     private val btnFlashToggle by lazy { findViewById<Button>(R.id.btnFlashToggle) }
@@ -141,6 +142,7 @@ class MainActivity : AppCompatActivity() {
         btnMoreMenu = findViewById(R.id.btnMoreMenu)
         ivLastCapturedThumb = findViewById(R.id.ivLastCapturedThumb)
         btnCapture = findViewById(R.id.btnCapture)
+        btnSwitchCamera = findViewById(R.id.btnSwitchCamera)
         tvCameraMode = findViewById(R.id.tvCameraMode)
         tvVideoMode = findViewById(R.id.tvVideoMode)
 
@@ -252,6 +254,12 @@ class MainActivity : AppCompatActivity() {
                 cameraController.captureInstantPhoto()
             }
         }
+
+        btnSwitchCamera.setOnClickListener { view ->
+            animateTap(view) {
+                cameraController.toggleCameraFacing()
+            }
+        }
     }
 
     private fun checkPermissions() {
@@ -321,6 +329,13 @@ class MainActivity : AppCompatActivity() {
         tvCameraMode.isEnabled = !isRecordingVideo
         tvVideoMode.isEnabled = !isRecordingVideo
         ivLastCapturedThumb.isEnabled = !isRecordingVideo
+        btnSwitchCamera.isEnabled = !isRecordingVideo
+        btnSwitchCamera.alpha = if (isRecordingVideo) 0.4f else 1.0f
+        btnSwitchCamera.contentDescription = if (cameraController.isFrontCamera) {
+            "Switch to back camera"
+        } else {
+            "Switch to front camera"
+        }
         btnCapture.setImageResource(
             when {
                 isRecordingVideo -> R.drawable.ic_video_stop
